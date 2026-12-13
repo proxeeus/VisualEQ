@@ -630,11 +630,11 @@ namespace VisualEQ.Views
             if (_view.Controller.EditModeEnabled)
                 DrawEditModeBorder(gui);
 
-            // World-space nameplates above every multi-entry spawn. Uses gui.Dimensions
+            // World-space nameplates above every spawn. Uses gui.Dimensions
             // (ImGui's own coord range) — engine.Width is in a different coord space
             // when the framebuffer is DPI-scaled, which is what caused the "nameplate
             // drifts across screen as I move" bug.
-            DrawMultiEntryNameplates(gui, _view.Controller);
+            DrawNameplates(gui, _view.Controller, _width);
 
             // Always-visible coordinate overlay in the top-right — camera + selected spawn +
             // drag delta. Renders as its own small ImGui window with no chrome.
@@ -1279,7 +1279,7 @@ namespace VisualEQ.Views
             dl.AddRect(min, max, orange, 0f, 0, thickness);
         }
 
-        // World-space nameplates above every multi-entry spawn. THIS uses ImGui's
+        // World-space nameplates above every spawn. THIS uses ImGui's
         // own coord range (gui.Dimensions.X / gui.Dimensions.Y) for the pixel
         // conversion — earlier versions used engine.Width/Height which is the raw
         // framebuffer size in a DPI-scaled environment (Parallels + Retina) causing
@@ -1289,14 +1289,16 @@ namespace VisualEQ.Views
         // pixels from that projected point so it sits above the model.
         //
         // Culls: distance (300 world units — conservative to prevent zone-of-nameplates),
-        // NDC clip, and camera → head occlusion via the collision octree.
+        // NDC clip, and occlusion via the collision octree (hidden only when both the
+        // head and the torso are behind terrain).
         const float NameplateMaxDistance   = 300f;
         const float NameplateMaxDistanceSq = NameplateMaxDistance * NameplateMaxDistance;
         const float NameplateFontSize      = 18f;
         const float NameplateCharAdvance   = 9f;
-        const float NameplateHeadOffset    = 6f; // world Z offset — approximate humanoid head
+        const int   NameplateMaxStacked    = 4;   // chips per shared spot before "+N more"
+        const float NameplateHeadGap       = 0.5f; // world units between mesh top and chip
 
-        static void DrawMultiEntryNameplates(Gui gui, Controller ctrl)
+        static void DrawNameplates(Gui gui, Controller ctrl, float sidebarWidth)
         {
             if (ctrl?.SpawnManager == null) return;
             var spawns = ctrl.SpawnManager.SpawnPoints;
@@ -1316,30 +1318,43 @@ namespace VisualEQ.Views
             float screenH = gui.Dimensions.Y / gui.Scale.Y;
             if (screenW <= 0 || screenH <= 0) return;
 
-            var camPos = Camera.Position;
+            // Camera.Position is the feet; the view matrix looks from CameraHeight above it.
+            // Casting occlusion rays from the feet hid plates behind any rise in the ground.
+            var eye = Camera.Position + new Vector3(0f, 0f, FpsCamera.CameraHeight);
             var collider = Collider;
 
-            // ABGR packing: 0xAABBGGRR.
-            const uint textColor = 0xFFFFE066u; // pale gold
-            const uint chipColor = 0xD8101010u; // ~85% opaque near-black chip
+            // Stacked spawn2 rows share one spot, so their chips pile upward instead of
+            // overprinting each other. Some stacks hold dozens of rows, hence the cap.
+            var piles = new Dictionary<Vector3, (float X, float Top, int Count)>();
+
+            // The overlay list draws above every window; keep plates off the sidebar.
+            dl.PushClipRect(new Vector2(sidebarWidth, 0f), new Vector2(screenW, screenH), false);
 
             foreach (var sp in spawns)
             {
                 var entries = sp?.Record?.Entries;
-                if (entries == null || entries.Count <= 1) continue;
+                if (entries == null || entries.Count == 0) continue;
                 if (sp.Model == null) continue;
                 var focused = sp.FocusedEntry;
                 var focusedNpc = focused?.Npc;
                 if (focusedNpc == null) continue;
 
                 // Distance cull first (cheapest reject).
-                var toSpawn = sp.Model.Position - camPos;
+                var toSpawn = sp.Model.Position - eye;
                 var distSq  = toSpawn.LengthSquared();
                 if (distSq > NameplateMaxDistanceSq) continue;
 
-                // Head anchor: fixed world Z offset from feet. No Scale math (that
-                // was the previous drift source on placeholder/oversized spawns).
-                var anchor = sp.Model.Position + new Vector3(0f, 0f, NameplateHeadOffset);
+                // Anchor on the rendered mesh's top: authored bounds * scale + RenderZBias,
+                // the same bounds ModelSelector picks with. Giants, dragons and spawns
+                // lifted out of the terrain are nowhere near a fixed offset.
+                var mesh = sp.Model.Model;
+                var hasBounds = mesh != null && mesh.AuthoredHeight > 0.1f;
+                var minZ = hasBounds ? mesh.AuthoredMinZ : 0f;
+                var maxZ = hasBounds ? mesh.AuthoredMaxZ : 6f;
+                var basePos = sp.Model.Position + new Vector3(0f, 0f, sp.Model.RenderZBias);
+                var head   = basePos + new Vector3(0f, 0f, maxZ * sp.Model.Scale);
+                var torso  = basePos + new Vector3(0f, 0f, (minZ + maxZ) * 0.5f * sp.Model.Scale);
+                var anchor = head + new Vector3(0f, 0f, NameplateHeadGap);
 
                 var clip = System.Numerics.Vector4.Transform(new System.Numerics.Vector4(anchor, 1f), viewProj);
                 if (clip.W <= 0.0001f) continue; // behind camera
@@ -1347,21 +1362,8 @@ namespace VisualEQ.Views
                 var ndcY = clip.Y / clip.W;
                 if (ndcX < -1.05f || ndcX > 1.05f || ndcY < -1.05f || ndcY > 1.05f) continue;
 
-                // Occlusion — camera → anchor raycast.
-                if (collider != null)
-                {
-                    var dir = anchor - camPos;
-                    var anchorDist = dir.Length();
-                    if (anchorDist > 0.001f)
-                    {
-                        var hit = collider.FindIntersection(camPos, dir / anchorDist);
-                        if (hit.HasValue)
-                        {
-                            var hitDist = (hit.Value.Item2 - camPos).Length();
-                            if (hitDist + 8f < anchorDist) continue;
-                        }
-                    }
-                }
+                if (collider != null && IsOccluded(collider, eye, head) && IsOccluded(collider, eye, torso))
+                    continue;
 
                 // NDC → ImGui coords. Uses screenW/screenH from gui.Dimensions (see
                 // method comment on why engine.Width is wrong here).
@@ -1369,30 +1371,68 @@ namespace VisualEQ.Views
                 var py = (1f - (ndcY * 0.5f + 0.5f)) * screenH;
 
                 var chance = focused?.Entry?.Chance ?? 0;
-                var text = $"{focusedNpc.Name ?? "?"} ({chance}%)";
-                var textW = NameplateCharAdvance * text.Length;
-                var textH = NameplateFontSize;
+                var name = focusedNpc.Name ?? "?";
+                var text = entries.Count > 1 ? $"{name} ({chance}%)" : name;
 
-                // Chip bottom-anchored ON the head point, growing upward. Horizontally
-                // centered on the projected head X.
-                const float padX = 6f;
-                const float padY = 3f;
-                var chipMin = new Vector2(px - textW * 0.5f - padX, py - textH - padY * 2f);
-                var chipMax = new Vector2(px + textW * 0.5f + padX, py);
-                dl.AddRectFilled(chipMin, chipMax, chipColor, 3f, 0xF);
-
-                var textPos = new NsimGui.CimguiRaw.ImVec2(chipMin.X + padX, chipMin.Y + padY);
-                if (dlRaw != System.IntPtr.Zero && fontRaw != System.IntPtr.Zero)
+                if (piles.TryGetValue(sp.Model.Position, out var pile))
                 {
-                    NsimGui.CimguiRaw.ImDrawList_AddText_FontPtr(
-                        dlRaw, fontRaw, NameplateFontSize, textPos, textColor, text,
-                        System.IntPtr.Zero, 0f, System.IntPtr.Zero);
+                    if (pile.Count < NameplateMaxStacked)
+                        pile.Top = DrawNameplateChip(dl, dlRaw, fontRaw, px, Math.Min(py, pile.Top - 2f), text);
+                    pile.Count++;
                 }
                 else
                 {
-                    dl.AddText(new Vector2(textPos.X, textPos.Y), text, textColor);
+                    pile = (px, DrawNameplateChip(dl, dlRaw, fontRaw, px, py, text), 1);
                 }
+                piles[sp.Model.Position] = pile;
             }
+
+            foreach (var pile in piles.Values)
+                if (pile.Count > NameplateMaxStacked)
+                    DrawNameplateChip(dl, dlRaw, fontRaw, pile.X, pile.Top - 2f, $"+{pile.Count - NameplateMaxStacked} more");
+
+            dl.PopClipRect();
+        }
+
+        // Draws one chip horizontally centered on x with its bottom edge at `bottom`.
+        // Returns the chip's top edge.
+        static float DrawNameplateChip(DrawList dl, IntPtr dlRaw, IntPtr fontRaw, float x, float bottom, string text)
+        {
+            // ABGR packing: 0xAABBGGRR.
+            const uint textColor = 0xFFFFE066u; // pale gold
+            const uint chipColor = 0xD8101010u; // ~85% opaque near-black chip
+            const float padX = 6f;
+            const float padY = 3f;
+
+            var textW = NameplateCharAdvance * text.Length;
+            var chipMin = new Vector2(x - textW * 0.5f - padX, bottom - NameplateFontSize - padY * 2f);
+            var chipMax = new Vector2(x + textW * 0.5f + padX, bottom);
+            dl.AddRectFilled(chipMin, chipMax, chipColor, 3f, 0xF);
+
+            var textPos = new NsimGui.CimguiRaw.ImVec2(chipMin.X + padX, chipMin.Y + padY);
+            if (dlRaw != IntPtr.Zero && fontRaw != IntPtr.Zero)
+            {
+                NsimGui.CimguiRaw.ImDrawList_AddText_FontPtr(
+                    dlRaw, fontRaw, NameplateFontSize, textPos, textColor, text,
+                    IntPtr.Zero, 0f, IntPtr.Zero);
+            }
+            else
+            {
+                dl.AddText(new Vector2(textPos.X, textPos.Y), text, textColor);
+            }
+            return chipMin.Y;
+        }
+
+        // True when terrain sits between the two points. The slack keeps geometry right
+        // next to the target (the wall or floor it stands against) from counting.
+        static bool IsOccluded(CollisionManager.CollisionHelper collider, Vector3 eye, Vector3 target)
+        {
+            const float slack = 8f;
+            var dir = target - eye;
+            var dist = dir.Length();
+            if (dist <= slack) return false;
+            var hit = collider.FindIntersection(eye, dir / dist);
+            return hit.HasValue && (hit.Value.Item2 - eye).Length() + slack < dist;
         }
 
         // Always-visible edit-mode indicator at the top of the sidebar. Colored text +
