@@ -108,6 +108,8 @@ namespace VisualEQ.Views
             ImGui.Text("  Gold line means the spawngroup has multiple variants —");
             ImGui.Text("  open Spawn Info and use \"< prev variant / next >\" to swap");
             ImGui.Text("  the model + NPC editor onto a lower-chance sibling.");
+            ImGui.Text("- Nameplates show on every spawn within 300 units; a (25%)");
+            ImGui.Text("  suffix means the spawngroup has several variants.");
             ImGui.Text("- Spawn List search matches every NPC in every spawngroup, not");
             ImGui.Text("  just the primary — a lower-chance NPC still shows up.");
             ImGui.Text("- Spawn Info in edit mode shows every variant with an inline");
