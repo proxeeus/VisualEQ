@@ -1,8 +1,5 @@
 using System;
 using System.IO;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Bmp;
-using SixLabors.ImageSharp.PixelFormats;
 
 namespace ImageLib
 {
@@ -11,23 +8,63 @@ namespace ImageLib
         public static Image Load(string name, byte[] data)
         {
             // Classic EQ foliage/mask textures are 8-bit palette-indexed BMPs where palette
-            // index 0 is the "transparent" background color. SixLabors.BmpDecoder<Rgb24>
-            // resolves the palette to RGB and throws away the index info, so we lose the
-            // "which pixels should be transparent" signal. Manually parse the header for
-            // 8-bit indexed and emit RGBA with alpha=0 at index-0 pixels. Fall through to
-            // the standard 24-bit decoder for everything else (16bpp, 24bpp, RLE, etc.).
+            // index 0 is the "transparent" background color, so those are emitted as RGBA with
+            // alpha=0 at index-0 pixels. The few others are 16-bit or 24-bit without
+            // transparency. The Trilogy client has nothing else: no RLE, no 32-bit.
             if (TryLoadIndexed8(name, data, out var indexed))
                 return indexed;
 
-            using (var ms = new MemoryStream(data))
-            using (var simage = new BmpDecoder().Decode<Rgb24>(Configuration.Default, ms))
-                return new Image(ColorMode.Rgb, (simage.Width, simage.Height), simage.Frames[0].SavePixelData(), name);
+            return LoadRgb(name, data);
         }
+
+        // Uncompressed 16-bit (5 bits per channel) and 24-bit BMPs. Throws on anything else; the
+        // converter replaces a texture it can't read with a yellow pixel.
+        static Image LoadRgb(string name, byte[] data)
+        {
+            int bfOffBits     = BitConverter.ToInt32(data, 10);
+            int biWidth       = BitConverter.ToInt32(data, 18);
+            int biHeight      = BitConverter.ToInt32(data, 22);
+            short biBitCount  = BitConverter.ToInt16(data, 28);
+            int biCompression = BitConverter.ToInt32(data, 30);
+            if ((biBitCount != 16 && biBitCount != 24) || biCompression != 0 || biWidth <= 0 || biHeight == 0)
+                throw new InvalidDataException($"Unsupported BMP '{name}': {biBitCount}-bit, compression {biCompression}");
+
+            var height = Math.Abs(biHeight);
+            var pixelBytes = biBitCount / 8;
+            var rowSize = (biWidth * pixelBytes + 3) / 4 * 4;
+            var rgb = new byte[biWidth * height * 3];
+            for (var y = 0; y < height; y++)
+            {
+                var row = bfOffBits + (biHeight < 0 ? y : height - 1 - y) * rowSize;
+                for (var x = 0; x < biWidth; x++)
+                {
+                    var src = row + x * pixelBytes;
+                    var dst = (y * biWidth + x) * 3;
+                    if (pixelBytes == 3)
+                    {
+                        rgb[dst + 0] = data[src + 2];
+                        rgb[dst + 1] = data[src + 1];
+                        rgb[dst + 2] = data[src + 0];
+                    }
+                    else
+                    {
+                        var v = BitConverter.ToUInt16(data, src);
+                        rgb[dst + 0] = Expand5(v >> 10);
+                        rgb[dst + 1] = Expand5(v >> 5);
+                        rgb[dst + 2] = Expand5(v);
+                    }
+                }
+            }
+            return new Image(ColorMode.Rgb, (biWidth, height), rgb, name);
+        }
+
+        // 0-31 to 0-255
+        static byte Expand5(int v) => (byte)((v & 31) << 3 | (v & 31) >> 2);
 
         // Parses BITMAPFILEHEADER (14) + BITMAPINFOHEADER (40) + palette + pixel data.
         // Returns true and populates `image` iff the BMP is uncompressed 8-bit indexed. Any
         // structural weirdness (bad magic, truncated buffer, unexpected compression) returns
-        // false so we fall through to SixLabors.
+        // false so we fall through to LoadRgb.
         static bool TryLoadIndexed8(string name, byte[] data, out Image image)
         {
             image = null;
@@ -62,7 +99,7 @@ namespace ImageLib
             {
                 // BMP file rows are bottom-up when biHeight > 0. Normalize to top-down in
                 // our buffer so downstream FlipY() (called by ConvertTexture) works the same
-                // way it does for the SixLabors path.
+                // way it does for LoadRgb.
                 var fileRow = topDown ? y : (height - 1 - y);
                 var rowOffset = bfOffBits + fileRow * rowSize;
                 for (var x = 0; x < biWidth; x++)

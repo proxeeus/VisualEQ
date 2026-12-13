@@ -11,7 +11,7 @@ REM On Windows ARM64 (Parallels/M-series Mac) use x64 dotnet to load cimgui.dll 
 set "DOTNET_X64=C:\Program Files\dotnet\x64\dotnet.exe"
 
 REM Check if we need to build the ModelLister tool first
-if not exist "ModelLister\bin\Debug\net8.0\ModelLister.dll" (
+if not exist "ModelLister\bin\Debug\net10.0\ModelLister.dll" (
     echo Building ModelLister tool...
     dotnet build ModelLister\ModelLister.csproj > nul
 )
@@ -487,7 +487,7 @@ goto menu
 echo === Launching VisualEQ with Zone: %ZONE_NAME% and Model: %MODEL_NAME% ===
 pushd VisualEQ
 if exist "%DOTNET_X64%" (
-    "%DOTNET_X64%" exec "bin\Debug\net8.0\VisualEQ.dll" %ZONE_NAME% %MODEL_NAME%
+    "%DOTNET_X64%" exec "bin\Debug\net10.0\VisualEQ.dll" %ZONE_NAME% %MODEL_NAME%
 ) else (
     dotnet run -c Debug --no-build %ZONE_NAME% %MODEL_NAME%
 )

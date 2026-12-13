@@ -25,7 +25,7 @@ Press **F10** while a zone is loaded to return to the main menu and swap zones.
 
 ### Prerequisites
 
-- .NET 8.0 SDK
+- .NET 10 SDK
 - Access to an EQEmu database (MySQL/MariaDB) — optional if you only want to render zones without spawn data
 - EverQuest game client files (for model and zone data)
 

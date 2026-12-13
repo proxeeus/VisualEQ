@@ -201,7 +201,7 @@ echo === Launching VisualEQ with Zone: %ZONE_NAME% ===
 pushd VisualEQ
 REM Use x64 dotnet exec (runtime-only, no SDK needed) so cimgui.dll loads correctly on ARM64 Windows
 if exist "%DOTNET_X64%" (
-    "%DOTNET_X64%" exec "bin\Debug\net8.0\VisualEQ.dll" %ZONE_NAME%
+    "%DOTNET_X64%" exec "bin\Debug\net10.0\VisualEQ.dll" %ZONE_NAME%
 ) else (
     dotnet run -c Debug --no-build %ZONE_NAME%
 )

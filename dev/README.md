@@ -15,7 +15,7 @@ Parallels + Windows 11 ARM64) the default `dotnet` is ARM64 and will crash
 trying to load an x64 DLL.
 
 The bat files hardcode
-`C:\Program Files\dotnet\x64\dotnet.exe exec bin\Debug\net8.0\VisualEQ.dll`
+`C:\Program Files\dotnet\x64\dotnet.exe exec bin\Debug\net10.0\VisualEQ.dll`
 so launches route through the x64 runtime side-installed alongside the ARM64
 SDK. On a normal x64 Windows dev box, plain `dotnet build && dotnet run
 --project VisualEQ` also works fine.
