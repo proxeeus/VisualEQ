@@ -31,10 +31,10 @@ namespace VisualEQ.Engine
             if (DeferredSetup || !DeferredEnabled)
                 return;
             DeferredSetup = true;
-            FBO = new FrameBuffer(Width, Height,
+            FBO = new FrameBuffer(FramebufferWidth, FramebufferHeight,
                 FrameBufferAttachment.Rgb, FrameBufferAttachment.Xyz,
                 FrameBufferAttachment.Depth);
-            Resize += (_, __) => FBO.Resize(Width, Height);
+            Resize += (_, __) => FBO.Resize(FramebufferWidth, FramebufferHeight);
 
             QuadVAO = new Vao();
             QuadVAO.Attach(new Buffer<uint>(new[] { 0U, 1U, 2U, 3U, 4U, 5U }, BufferTarget.ElementArrayBuffer));
@@ -103,7 +103,7 @@ void main() {
 
         void RenderDeferredPathway()
         {
-            var screenDim = vec2(Width, Height) / 2;
+            var screenDim = vec2(FramebufferWidth, FramebufferHeight) / 2;
             Matrix4x4.Invert(ProjectionView, out var invProjView);
             Vector2 screenPos(Vector3 wpos)
             {
@@ -113,7 +113,7 @@ void main() {
 
             NoProfile("- G-buffer render", () =>
             {
-                GL.Viewport(0, 0, Width, Height);
+                GL.Viewport(0, 0, FramebufferWidth, FramebufferHeight);
                 FBO.Bind();
                 GL.ClearColor(0, 0, 0, 1);
                 GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
@@ -132,8 +132,8 @@ void main() {
             GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
             const int tileSize = 256;
-            var tw = (int)Math.Ceiling((float)Width / tileSize);
-            var th = (int)Math.Ceiling((float)Height / tileSize);
+            var tw = (int)Math.Ceiling((float)FramebufferWidth / tileSize);
+            var th = (int)Math.Ceiling((float)FramebufferHeight / tileSize);
             IReadOnlyList<IEnumerable<(double Dist, PointLight Light)>> tiles = null;
 
             NoProfile("- Tile determination", () =>
@@ -151,7 +151,7 @@ void main() {
                         var lspos = screenPos(light.Position);
                         var ppos = Camera.Position + cforward * tll;
                         var pradius = (screenDim - screenPos(ppos + perp * light.Radius)).Length();
-                        if (lspos.X + pradius < 0 || lspos.Y + pradius < 0 || lspos.X - pradius > Width || lspos.Y - pradius > Height)
+                        if (lspos.X + pradius < 0 || lspos.Y + pradius < 0 || lspos.X - pradius > FramebufferWidth || lspos.Y - pradius > FramebufferHeight)
                             continue;
                         pradius *= pradius;
                         for (var x = 0; x < tw; ++x)

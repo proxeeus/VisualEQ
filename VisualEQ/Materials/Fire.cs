@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -64,7 +65,10 @@ void main() {
         {
             if (Texture == null)
             {
-                var img = Png.Decode("flame.png", File.OpenRead("flame.png"));
+                // Next to the program in a published build, in the working folder for dev/*.bat.
+                var path = Path.Combine(AppContext.BaseDirectory, "flame.png");
+                if (!File.Exists(path)) path = "flame.png";
+                var img = Png.Decode("flame.png", File.OpenRead(path));
                 img.FlipY();
                 Texture = new Texture(img, true);
             }

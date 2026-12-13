@@ -82,7 +82,8 @@ namespace VisualEQ
 
                     controller.LoadZone(zoneName);
                     LoadCharacters(controller, zoneName, modelName);
-                    controller.LoadZoneSpawnsAsync(zoneName).GetAwaiter().GetResult();
+                    controller.LoadZoneSpawnsSync(zoneName);
+                    controller.LoadZonePointsSync(zoneName);
                 }
                 else
                 {

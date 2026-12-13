@@ -65,6 +65,69 @@ namespace VisualEQ.Engine
         const float GridModeDoubleClickSec = 0.4f;
         const int GridModeDoubleClickPx    = 6;
 
+        // Set when the window is drawn on a virtual display and streamed to a browser (VNC),
+        // as the Docker setup does. All of this is off unless the variables are set:
+        //   VISUALEQ_REMOTE_DISPLAY=1  mouse-look follows the window's mouse-move events, because
+        //                              a remote display has no raw mouse movement (GetState stays
+        //                              at 0) and GetCursorState only refreshes on a click there.
+        //                              Short clicks and key taps are held for one frame, see
+        //                              ReleaseAfterFrame.
+        //   VISUALEQ_MAX_FPS=<n>       frame limit, so software OpenGL doesn't use every core.
+        static readonly bool RemoteDisplay =
+            Environment.GetEnvironmentVariable("VISUALEQ_REMOTE_DISPLAY") == "1";
+        static readonly double MinFrameMs =
+            int.TryParse(Environment.GetEnvironmentVariable("VISUALEQ_MAX_FPS"), out var maxFps) && maxFps > 0
+                ? 1000.0 / maxFps
+                : 0;
+        readonly System.Diagnostics.Stopwatch _frameLimiter = System.Diagnostics.Stopwatch.StartNew();
+
+        void LimitFrameRate()
+        {
+            if (MinFrameMs <= 0) return;
+            var wait = MinFrameMs - _frameLimiter.Elapsed.TotalMilliseconds;
+            if (wait >= 1) System.Threading.Thread.Sleep((int)wait);
+            _frameLimiter.Restart();
+        }
+
+        // ImGui looks at button and key state once per frame. Software OpenGL can draw as few as
+        // 10-15 frames per second, so a quick click could start and end between two frames and
+        // never be seen. With a remote display, such a release waits until a frame has been drawn.
+        // Also on the Mac, where a trackpad tap can be pressed and released within one frame.
+#if VISUALEQ_MAC
+        const bool HoldShortInput = true;
+#else
+        static readonly bool HoldShortInput = RemoteDisplay;
+#endif
+        readonly HashSet<object> _pressedSinceFrame = new HashSet<object>();
+        readonly Dictionary<object, Action> _lateReleases = new Dictionary<object, Action>();
+
+        void PressGui(object input, Action press)
+        {
+            _pressedSinceFrame.Add(input);
+            _lateReleases.Remove(input);
+            press();
+        }
+
+        void ReleaseAfterFrame(object input, Action release)
+        {
+            if (HoldShortInput && _pressedSinceFrame.Contains(input))
+                _lateReleases[input] = release;
+            else
+                release();
+        }
+
+        void RunLateReleases()
+        {
+            _pressedSinceFrame.Clear();
+            foreach (var release in _lateReleases.Values) release();
+            _lateReleases.Clear();
+        }
+
+#if VISUALEQ_MAC
+        // MacGameWindow locks the hidden cursor and puts it back itself.
+        (double X, double Y) MousePosition { get; set; }
+        Vector2 MouseDelta => vec2((float)RawMousePosition.X, (float)RawMousePosition.Y);
+#else
         (double X, double Y) MousePosition
         {
             get
@@ -79,12 +142,15 @@ namespace VisualEQ.Engine
         {
             get
             {
+                if (RemoteDisplay) return _windowMouse;
                 var state = OpenTK.Input.Mouse.GetState();
                 return vec2(state.X, state.Y);
             }
         }
+#endif
 
         Vector2 LastMouseDelta;
+        Vector2 _windowMouse; // last MouseMove position; only read when RemoteDisplay is set
 
         // Reference to the controller that owns this engine
         public IController Controller { get; set; }
@@ -156,6 +222,20 @@ namespace VisualEQ.Engine
         public new int Width => base.Width;
         public new int Height => base.Height;
 
+        // Size in real pixels, for GL.Viewport and framebuffers. Same as Width x Height except on
+        // the Mac, where those are in points (a Retina display has 2 x 2 pixels per point).
+#if !VISUALEQ_MAC
+        public int FramebufferWidth => base.Width;
+        public int FramebufferHeight => base.Height;
+#endif
+        const float GuiScale =
+#if VISUALEQ_MAC
+            1f;
+#else
+            1.5f;
+#endif
+
+#if !VISUALEQ_MAC
         // Win32 work-area query. Work area == primary monitor size minus taskbar,
         // start bar, and any other reserved system space. Setting the window bounds
         // to this rect gives the app the full usable region without overlapping the
@@ -195,7 +275,18 @@ namespace VisualEQ.Engine
                 Console.WriteLine($"[EngineCore] TryFitToWorkArea failed: {ex.Message}");
             }
         }
+#endif
 
+#if VISUALEQ_MAC
+        public EngineCore() : base(1280, 720, "VisualEQ")
+        {
+            var renderer = new GuiRenderer();
+            Gui = new Gui(renderer);
+            Resize += (_, e) => renderer.PixelScale = vec2((float)FramebufferWidth / Width, (float)FramebufferHeight / Height);
+            var clipboard = ClipboardFunctions();
+            Gui.UseMacConventions(clipboard.Get, clipboard.Set);
+            Stopwatch.Start();
+#else
         public EngineCore() : base(
             1280, 720, new GraphicsMode(new ColorFormat(8, 8, 8, 8), 16, 0), "VisualEQ",
             GameWindowFlags.Default, DisplayDevice.Default, 4, 1, GraphicsContextFlags.ForwardCompatible
@@ -216,11 +307,13 @@ namespace VisualEQ.Engine
 
             Stopwatch.Start();
             Gui = new Gui(new GuiRenderer());
+#endif
             WaypointEditor = new WaypointEditor(this);
             ZonePointEditor = new ZonePointEditor(this);
 
             MouseMove += (_, e) =>
             {
+                _windowMouse = vec2(e.X, e.Y);
                 if (!MouseLooking)
                 {
                     Gui.MousePosition = (e.X, e.Y);
@@ -407,7 +500,7 @@ namespace VisualEQ.Engine
             Resize += (_, e) =>
             {
                 Gui.Dimensions = new Vector2(Width, Height);
-                Gui.Scale = new Vector2(1.5f);
+                Gui.Scale = new Vector2(GuiScale);
                 ProjectionMat = Matrix4x4.CreatePerspectiveFieldOfView(45 * (MathF.PI / 180), (float)Width / Height, 1, 5000);
             };
 
@@ -674,11 +767,15 @@ namespace VisualEQ.Engine
             switch (button)
             {
                 case MouseButton.Left:
-                    Gui.MouseLeft = state;
+                    if (state) PressGui(button, () => Gui.MouseLeft = true);
+                    else ReleaseAfterFrame(button, () => Gui.MouseLeft = false);
                     break;
                 case MouseButton.Right:
                     if (Gui.MouseWanted)
-                        Gui.MouseRight = state;
+                    {
+                        if (state) PressGui(button, () => Gui.MouseRight = true);
+                        else ReleaseAfterFrame(button, () => Gui.MouseRight = false);
+                    }
                     else
                     {
                         if (state)
@@ -711,7 +808,8 @@ namespace VisualEQ.Engine
         {
             // Always update ImGui key state so text editing works.
             Gui.SetModifiers(e.Control, e.Shift, e.Alt);
-            Gui.SetKeyDown((int)e.Key, true);
+            var key = e.Key; // e is reused by OpenTK for the next event
+            PressGui(key, () => Gui.SetKeyDown((int)key, true));
 
             // Don't drive camera or trigger game actions while a text field has focus.
             if (Gui.KeyboardWanted) return;
@@ -823,7 +921,8 @@ namespace VisualEQ.Engine
 
         protected override void OnKeyUp(KeyboardKeyEventArgs e)
         {
-            Gui.SetKeyDown((int)e.Key, false);
+            var key = e.Key;
+            ReleaseAfterFrame(key, () => Gui.SetKeyDown((int)key, false));
             Gui.SetModifiers(e.Control, e.Shift, e.Alt);
             KeyState.Remove(e.Key);
         }
@@ -954,7 +1053,7 @@ namespace VisualEQ.Engine
             {
                 if (!DeferredEnabled)
                 {
-                    GL.Viewport(0, 0, Width, Height);
+                    GL.Viewport(0, 0, FramebufferWidth, FramebufferHeight);
                     GL.ClearColor(0, 0, 0, 1);
                     GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
@@ -1030,8 +1129,10 @@ namespace VisualEQ.Engine
             Debugging.Draw(ProjectionView);
 
             Gui.Render((float)e.Time);
+            RunLateReleases();
 
             SwapBuffers();
+            LimitFrameRate();
         }
     }
 }

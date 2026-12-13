@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="morelinq" Version="3.0.0" />
     <PackageReference Include="OpenTK.NETCore" Version="1.1.2749.6433" />
+    <PackageReference Include="OpenTK.redist.glfw" Version="3.5.1.71" Condition="'$(VisualEQMac)' == 'true'" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\CollisionManager\CollisionManager.csproj" />

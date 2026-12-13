@@ -38,7 +38,7 @@ App.Main(zoneName, [modelName|--list-models])
   └─ Controller.LoadZone(zoneName)                   → Loader.LoadZoneFile("../ConverterApp/<zone>_oes.zip")
                                                        parses main.oes as OESZone, adds static geometry + object instances + lights to Engine
   └─ LoadCharacters(...)                             → picks a default AniModel (usually ORC), Controller.LoadCharacter → LastModelLoaded
-  └─ Controller.LoadZoneSpawnsAsync(zoneName)        → SpawnRepository.GetZoneSpawnsFullAsync → SpawnManager.LoadFromRecords
+  └─ Controller.LoadZoneSpawnsSync(zoneName)         → SpawnRepository.GetZoneSpawnsFullAsync → SpawnManager.LoadFromRecords
                                                        → per-record: RaceModelMapper → cache/load AniModel → AniModelInstance → engine.Add
   └─ Views (StatusView, ModelEditorView, DatabaseConnectionView, TeleportView) added to controller
   └─ Controller.Start() → EngineCore.Start()         → builds collision octree from IsFixed+IsCollidable meshes, then GameWindow.Run()
@@ -69,6 +69,17 @@ List models in a chr zip: `.\dev\list_models.bat` (interactive) or `.\dev\list_m
 
 `eq_config.txt` stored the EQ install path for the pre-menu bat workflow. The in-app menu writes to `AppSettings.EqInstallPath` (`%APPDATA%\VisualEQ\settings.json`) instead — `eq_config.txt` still exists for `dev\load_zone.bat` compatibility.
 
+**macOS (native):** eqemu-docker's `./eqctl visualeq` publishes this repo for `osx-arm64` / `osx-x64`, puts it in an `.app` and opens it. OpenGL 4.1 runs on the Mac's GPU.
+- OpenTK 1.x's macOS window code crashes on .NET Core, so [Engine/MacGameWindow.cs](Engine/MacGameWindow.cs) replaces `GameWindow` and `KeyboardKeyEventArgs` with GLFW versions and fills OpenTK's GL function table by reflection. It is compiled only when `VISUALEQ_MAC` is defined (`VisualEQMac` in `Directory.Build.props`; automatic on a Mac, `-p:VisualEQMac=true` when cross-publishing). Only the members `EngineCore` uses exist there: add new ones when you need them.
+- Don't use OpenTK types that start its platform layer (`DisplayDevice`, `GraphicsContext`, `GraphicsMode`, `Mouse`, `Keyboard`) outside `#if !VISUALEQ_MAC`. Enums and the GL class are fine.
+- `Width`/`Height` and mouse positions are in points. Use `FramebufferWidth`/`FramebufferHeight` for `GL.Viewport`, `GL.Scissor` and framebuffers (2x on Retina, the same on Windows).
+- `cimgui` 1.53 for Apple silicon is built from source by eqemu-docker's `docker/visualeq/mac-app.sh`.
+
+**Linux / Docker:** the [eqemu-docker](https://github.com/proxeeus/eqemu-docker) setup compiles this repo for Linux and streams the window to a browser (Xvnc + noVNC, Mesa software OpenGL). Differences from Windows, all outside this repo except the last one:
+- `cimgui` 1.53 is built from source there, because ImGui.NET 0.4.6 has no linux-arm64 library. A change of ImGui.NET version needs the same change in eqemu-docker's `docker/visualeq/Dockerfile`.
+- The `user32.dll` / `shell32.dll` calls fail and are caught. Keep any new Win32 call inside a try/catch.
+- `EngineCore` reads `VISUALEQ_REMOTE_DISPLAY=1` (mouse-look from window events, short clicks and key taps held for one frame) and `VISUALEQ_MAX_FPS`. Neither is set on Windows.
+
 **Building a release zip:** `./publish-release.ps1 -Version <version>` at repo root produces `release/VisualEQ-<version>-win-x64.zip` — a self-contained portable Windows build (no .NET install needed on the user side). CI runs the same script on `v*` tag push via [.github/workflows/release.yml](.github/workflows/release.yml) and uploads the zip to a GitHub Release. `cimgui.dll` is force-copied next to the exe on Publish via the `CopyNativeLibsOnPublish` MSBuild target ([VisualEQ.csproj](VisualEQ/VisualEQ.csproj)) — do not remove.
 
 Database credentials: **not** committed. `database.config.template.json` is a template — the app actually reads/writes `%APPDATA%\VisualEQ\settings.json` via `SettingsManager`. Users configure DB through the `DatabaseConnectionView` window.
@@ -98,7 +109,7 @@ Design: `SpawnPoint` **wraps** `AniModelInstance` — the engine renders raw `An
   - Zone chr wins for anything it declares (freporte's `PRE` mesh doesn't get overridden by overthere's higher-anim `PRE` from the Bloated Belly skeleton family).
   - For models the zone chr doesn't declare, richness-wins (`anim_count × 1000 + mesh_count`) across the remaining chr zips — picks the animated version over an empty stub.
   - Uses `Loader.GetCharacterModelRichness` which shallow-scans chunk headers only. Result is cached to `%APPDATA%\VisualEQ\richness-cache.txt` (mtime-invalidated) so subsequent zone loads skip the walk.
-- `Controller.LoadZoneSpawnsAsync`:
+- `Controller.LoadZoneSpawnsSync`:
   - No-ops without a DB. Guards against double-loading.
   - After building spawn points it adds each `sp.Model` to `CharacterModels` so `ModelSelector` can pick it.
 - Selection: `ModelSelector.OnSelectionChanged` → `SpawnManager.Select(instance)` → resolves back to a `SpawnPoint` and fires `SpawnSelected`.
@@ -109,7 +120,7 @@ Design: `SpawnPoint` **wraps** `AniModelInstance` — the engine renders raw `An
 - **cimgui.dll must sit next to `VisualEQ.dll`.** The `CopyNativeLibs` MSBuild target handles this. If it stops copying, verify `runtimes/win-x64/native/cimgui.dll` exists under the build output.
 - **ImGui.NET is pinned at 0.4.6.** Its `InputText` signature is byte-buffer-based (see `DatabaseConnectionView`), there is no `TextColored` overload we use, and the `Password` input flag breaks input on this version — do not add it.
 - **OpenTK 1.x** — this is not modern OpenTK 4.x. Types like `GameWindow`, `Key`, `MouseButton` come from the legacy namespaces, and the update/render loop is virtual overrides, not `IApplicationLifecycle`.
-- **OpenGL calls must run on the OpenTK thread** (`OnUpdateFrame`/`OnRenderFrame` and their callees). Do not touch GL from a `Task` continuation. This includes `Mesh` and `AnimatedMesh` construction — their ctors call `new Vao()` / `new Buffer<>(...)` which hit `GL.GenBuffer`/`GL.BufferData` immediately (see [Engine/Buffer.cs](Engine/Buffer.cs)). So any code path that reaches `Loader.LoadZoneFile` or `Loader.LoadCharacter` must run on the GL thread. `LoadZoneSpawnsAsync` is only safe when awaited *before* `Engine.Start()` (main-thread boot). For the in-app zone loader (after `Run()`), `Controller.LoadZoneFromMenu` and `LoadZoneSpawnsSync` are the correct entry points — they block the GL thread rather than awaiting, so the DB continuation never touches GL from ThreadPool.
+- **OpenGL calls must run on the OpenTK thread** (`OnUpdateFrame`/`OnRenderFrame` and their callees). Do not touch GL from a `Task` continuation. This includes `Mesh` and `AnimatedMesh` construction — their ctors call `new Vao()` / `new Buffer<>(...)` which hit `GL.GenBuffer`/`GL.BufferData` immediately (see [Engine/Buffer.cs](Engine/Buffer.cs)). So any code path that reaches `Loader.LoadZoneFile` or `Loader.LoadCharacter` must run on the GL thread. `Controller.LoadZoneFromMenu` and `LoadZoneSpawnsSync` are the correct entry points — they block the GL thread rather than awaiting, so the DB continuation never touches GL from ThreadPool (on macOS that is an instant crash).
 - **ImGui text input requires KeyMap + KeyPress wiring.** `EngineCore` maps the 19 `GuiKey` slots to OpenTK `Key` ints and forwards `KeyPress` characters. When `Gui.KeyboardWanted` is true, `EngineCore.OnKeyDown` and `OnUpdateFrame` skip camera/game input.
 - **StyleCop is loaded via `Directory.Build.props`.** Warnings appear but do not fail the build.
 - **Zip lookups are case-sensitive on some paths.** OES chunk types match by 4-char code (trimmed). Character model name comparisons use `OrdinalIgnoreCase` in the availability map — keep it that way.
