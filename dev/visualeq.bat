@@ -8,10 +8,10 @@ set "DOTNET_X64=C:\Program Files\dotnet\x64\dotnet.exe"
 
 pushd "%~dp0..\VisualEQ"
 if exist "%DOTNET_X64%" (
-    "%DOTNET_X64%" exec "bin\Debug\net8.0\VisualEQ.dll"
+    "%DOTNET_X64%" exec "bin\Debug\net10.0\VisualEQ.dll"
 ) else (
     echo x64 dotnet runtime not found at %DOTNET_X64%.
     echo Falling back to default dotnet — may crash on ARM64 due to cimgui.dll x64 native.
-    dotnet exec "bin\Debug\net8.0\VisualEQ.dll"
+    dotnet exec "bin\Debug\net10.0\VisualEQ.dll"
 )
 popd

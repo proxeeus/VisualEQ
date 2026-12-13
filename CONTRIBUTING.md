@@ -15,7 +15,7 @@ This project uses StyleCop for maintaining consistent code style. The rules are 
 ## Development Setup
 
 1. Install Prerequisites:
-   - .NET 8.0 SDK
+   - .NET 10 SDK
    - Visual Studio 2022 or VS Code with C# extensions
    - MySQL/MariaDB for local development
 

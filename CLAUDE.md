@@ -8,7 +8,7 @@ VisualEQ is a **3D editor for EQEmu server data**. It renders a converted EverQu
 
 ## 2. Solution layout
 
-Root `VisualEQ.sln` — 12 projects, all `net8.0`, `Any CPU`.
+Root `VisualEQ.sln` — 12 projects, all `net10.0`, `Any CPU`.
 
 | Project | Role |
 |---|---|
@@ -59,7 +59,7 @@ Do **not** try to switch to `dotnet run` for the main app; it will pick the ARM6
 
 Build everything: `dotnet build` at the repo root.
 
-Run: `.\dev\visualeq.bat` (opens the in-app main menu — zone browser, in-app decoder, settings). Legacy CLI: `.\dev\load_zone.bat` or `.\dev\load_zone.bat "C:\Program Files (x86)\EverQuest" gfaydark` skips the menu and loads a zone directly. Both invoke `"%DOTNET_X64%" exec "bin\Debug\net8.0\VisualEQ.dll" [<zone>]` inside `VisualEQ/`. Each dev script starts with `cd /d "%~dp0.."` so their internal relative paths keep resolving.
+Run: `.\dev\visualeq.bat` (opens the in-app main menu — zone browser, in-app decoder, settings). Legacy CLI: `.\dev\load_zone.bat` or `.\dev\load_zone.bat "C:\Program Files (x86)\EverQuest" gfaydark` skips the menu and loads a zone directly. Both invoke `"%DOTNET_X64%" exec "bin\Debug\net10.0\VisualEQ.dll" [<zone>]` inside `VisualEQ/`. Each dev script starts with `cd /d "%~dp0.."` so their internal relative paths keep resolving.
 
 From the main menu you can list available zones, decode a new zone (in-process — no external bat needed), and edit settings (EQ install path, DB). Once a zone is loaded, **F10** clears the scene and returns to the menu so you can swap zones without restarting.
 
