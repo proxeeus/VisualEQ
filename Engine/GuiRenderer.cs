@@ -12,6 +12,9 @@ namespace VisualEQ.Engine
     {
         readonly Program Program;
 
+        // Real pixels per window coordinate: 2 on the Mac's Retina displays, otherwise 1.
+        public Vector2 PixelScale = new Vector2(1);
+
         public GuiRenderer()
         {
             Program = new Program(@"
@@ -108,7 +111,9 @@ void main() {
                     foreach (var cmd in cset.Commands)
                     {
                         GL.BindTexture(TextureTarget.Texture2D, cmd.TextureId);
-                        GL.Scissor(cmd.Scissor.X, cmd.Scissor.Y, cmd.Scissor.Width, cmd.Scissor.Height);
+                        GL.Scissor(
+                            (int)(cmd.Scissor.X * PixelScale.X), (int)(cmd.Scissor.Y * PixelScale.Y),
+                            (int)(cmd.Scissor.Width * PixelScale.X), (int)(cmd.Scissor.Height * PixelScale.Y));
                         GL.DrawElements(PrimitiveType.Triangles, cmd.ElementCount, DrawElementsType.UnsignedShort, cmd.IndexOffset * 2);
                     }
                 });

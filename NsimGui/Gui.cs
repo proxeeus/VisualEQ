@@ -111,6 +111,17 @@ namespace NsimGui
             Renderer.Draw((Dimensions.X / Scale.X, Dimensions.Y / Scale.Y), BuildDrawCommandSets());
         }
 
+        // macOS: text fields use the system clipboard. Cmd already arrives as Ctrl, so ImGui's own
+        // Cmd handling (on by default in a Mac build of cimgui) has to be off.
+        public unsafe void UseMacConventions(IntPtr getClipboard, IntPtr setClipboard)
+        {
+            var io = ImGuiNative.igGetIO();
+            io->OptMacOSXBehaviors = 0;
+            io->GetClipboardTextFn = getClipboard;
+            io->SetClipboardTextFn = setClipboard;
+            io->IniFilename = IntPtr.Zero; // the window layout isn't kept (see the constructor)
+        }
+
         unsafe T[] PointerToArray<T>(void* ptr, int count) where T : struct
         {
             var sptr = (byte*)ptr;

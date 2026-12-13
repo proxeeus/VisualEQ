@@ -2635,51 +2635,6 @@ namespace VisualEQ
             CharacterModels.Add(instance);
         }
 
-        // Fetches all spawn data for zoneName and places model instances in the scene.
-        public async Task LoadZoneSpawnsAsync(string zoneName)
-        {
-            if (DbFactory == null)
-            {
-                Console.WriteLine("[Controller] Spawn load skipped — no DB connection.");
-                return;
-            }
-
-            if (SpawnManager.SpawnPoints.Count > 0)
-            {
-                Console.WriteLine("[Controller] Spawns already loaded — skipping.");
-                return;
-            }
-
-            try
-            {
-                IEnumerable<Database.Models.SpawnRecord> records;
-                if (_zoneSnapshots.TryGetValue(zoneName, out var snap) && snap.HasRowData)
-                {
-                    records = snap.SpawnRecords;
-                    _availableModels = new Dictionary<string, string>(snap.AvailableModels);
-                    Console.WriteLine($"[Controller] Spawn cache hit for '{zoneName}' — skipped DB.");
-                }
-                else
-                {
-                    var repo = new SpawnRepository(DbFactory);
-                    records = await repo.GetZoneSpawnsFullAsync(zoneName);
-                    _availableModels = SpawnManager.BuildAvailableModels(zoneName, ConvertedAssetsDir);
-                }
-                SpawnManager.LoadFromRecords(records, Engine, _modelCache, _availableModels, LastModelLoaded, zoneName);
-
-                // Register spawn instances with the model selector so they are clickable.
-                foreach (var sp in SpawnManager.SpawnPoints)
-                    CharacterModels.Add(sp.Model);
-
-                LoadZoneGridsSync(zoneName);
-                LoadZonePointsSync(zoneName);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[Controller] Spawn load error: {ex}");
-            }
-        }
-
         // Step-based spawn loading, used by the menu widget so a progress bar can animate.
         // BeginSpawnLoad → repeated ContinueSpawnLoad(chunkSize) → FinishSpawnLoad.
         List<Database.Models.SpawnRecord> _spawnLoadRecords;
@@ -2754,8 +2709,8 @@ namespace VisualEQ
             LoadZonePointsSync(CurrentZoneName);
         }
 
-        // Same as LoadZoneSpawnsAsync but blocks the caller. Used by the in-app zone loader
-        // so all GL-touching work (LoadFromRecords → AnimatedMesh ctors) stays on the GL thread.
+        // Fetches all spawn data for zoneName and places model instances in the scene. Blocks the
+        // caller so all GL-touching work (LoadFromRecords → AnimatedMesh ctors) stays on the GL thread.
         // The DB fetch's internal continuations still run on ThreadPool, but they don't touch GL.
         public void LoadZoneSpawnsSync(string zoneName)
         {
@@ -2867,7 +2822,10 @@ namespace VisualEQ
 
             // If a zone is already loaded, kick off spawn loading immediately.
             if (CurrentZoneName != null)
-                _ = LoadZoneSpawnsAsync(CurrentZoneName);
+            {
+                LoadZoneSpawnsSync(CurrentZoneName);
+                LoadZonePointsSync(CurrentZoneName);
+            }
         }
 
         public void Start()

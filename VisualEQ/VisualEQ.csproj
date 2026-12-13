@@ -11,6 +11,9 @@
     <ProjectReference Include="..\Database\VisualEQ.Database.csproj" />
     <ProjectReference Include="..\ConverterCore\ConverterCore.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Update="flame.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
   <Target Name="CopyNativeLibs" AfterTargets="Build">
     <Copy SourceFiles="$(OutputPath)runtimes\win-x64\native\cimgui.dll"
           DestinationFolder="$(OutputPath)"
