@@ -1358,6 +1358,61 @@ namespace VisualEQ
             Camera.LookAt(anchor);
         }
 
+        // Grid analogue of FrameSelection — flies the camera to the first waypoint of the
+        // grid picked in the Grid List. Without this, picking a grid with no spawn on it
+        // (an orphan) left the camera where it was, so its path was usually drawn out of
+        // view. Stands behind waypoint 1, opposite the direction of waypoint 2, so the
+        // camera looks down the path; a wall behind the waypoint pulls the camera in, the
+        // same as FrameSelection, because the path lines are depth-tested.
+        public void FrameGridSelection()
+        {
+            if (!SelectedGridId.HasValue) return;
+            var zg = ZoneGrids.FirstOrDefault(g => g.Grid != null && g.Grid.Id == SelectedGridId.Value);
+            if (zg == null || zg.Waypoints.Count == 0) return;
+
+            const float PreferredDistance = 40f;
+            const float MinDistance = 5f;
+            const float EyeHeight = 15f;
+            const float CastHeight = 3f;
+            const float WallPadding = 2f;
+
+            Vector3 ToScene(Database.Models.GridEntry g) => new Vector3(g.Y, g.X, g.Z);
+            var waypoints = zg.Waypoints.OrderBy(w => w.Number).ToList();
+            var basePos = ToScene(waypoints[0]);
+
+            // Back away from the first waypoint that is not on top of waypoint 1. A grid
+            // with a single waypoint (or all at one spot) keeps the current view direction.
+            var back = Vector3.Zero;
+            foreach (var wp in waypoints.Skip(1))
+            {
+                var d = basePos - ToScene(wp);
+                d.Z = 0;
+                if (d.LengthSquared() > 1f) { back = Vector3.Normalize(d); break; }
+            }
+            if (back == Vector3.Zero)
+            {
+                back = -Vector3.Transform(new Vector3(0, 1, 0), Camera.LookRotation);
+                back.Z = 0;
+                back = back.LengthSquared() > 0.0001f ? Vector3.Normalize(back) : new Vector3(0, -1, 0);
+            }
+
+            var distance = PreferredDistance;
+            if (Collider != null)
+            {
+                var castOrigin = basePos + new Vector3(0, 0, CastHeight);
+                var hit = Collider.FindIntersection(castOrigin, back);
+                if (hit.HasValue)
+                {
+                    var hitDist = (hit.Value.Item2 - castOrigin).Length();
+                    if (hitDist < PreferredDistance)
+                        distance = Math.Max(hitDist - WallPadding, MinDistance);
+                }
+            }
+
+            Camera.Position = basePos + back * distance + new Vector3(0, 0, EyeHeight * distance / PreferredDistance);
+            Camera.LookAt(basePos);
+        }
+
         // Fires a Task that writes the buffer to the DB in a single transaction. The
         // sidebar's commit dialog owns the Task and polls it; this method just returns it
         // so the widget can display progress. Returns null if there's nothing to commit

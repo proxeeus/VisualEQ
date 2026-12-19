@@ -3213,8 +3213,11 @@ namespace VisualEQ.Views
                 var isSelected = ctrl.SelectedGridId == zg.Grid.Id;
                 if (ImGui.Selectable(label, isSelected))
                 {
-                    // Second click on the currently-selected row deselects.
+                    // Second click on the currently-selected row deselects. A pick flies
+                    // the camera to the grid, which may be nowhere near the camera.
                     ctrl.SelectGrid(isSelected ? (int?)null : zg.Grid.Id);
+                    if (!isSelected)
+                        ctrl.FrameGridSelection();
                 }
             }
             ImGui.EndChild();
