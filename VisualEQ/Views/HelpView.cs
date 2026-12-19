@@ -116,6 +116,8 @@ namespace VisualEQ.Views
             ImGui.Text("  weight input, per-row delete X, and \"+ Add NPC to spawngroup\".");
             ImGui.Text("  chance is a WEIGHT: server rolls in [0, sum-1] and each row's");
             ImGui.Text("  effective % is shown next to its weight.");
+            ImGui.Text("- Picking a grid in the Grid List flies the camera to its");
+            ImGui.Text("  first waypoint. Grids with no spawn draw in magenta.");
             ImGui.Text("- Grid mode (sidebar toggle) turns LMB double-clicks into");
             ImGui.Text("  waypoint placements on the selected grid.");
             ImGui.Text("- NPC / FK pickers are floating windows — drag by the title");
