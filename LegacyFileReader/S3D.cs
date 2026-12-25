@@ -40,7 +40,13 @@ namespace VisualEQ.LegacyFileReader
             ).ToList();
 
             var dchunk = chunks.First(x => x.Crc == 0x61580AC9);
-            chunks = chunks.Where(x => x.Crc != 0x61580AC9).OrderBy(x => x.Offset).ToList();
+
+            // Same rule as the Trilogy client (eqgfx_dx7.dll, FUN_10051f60): files are found by the
+            // CRC of their name, never by position, and the first entry wins if a CRC is repeated.
+            var byCrc = new Dictionary<uint, (uint Offset, uint Size)>();
+            foreach (var chunk in chunks)
+                if (!byCrc.ContainsKey(chunk.Crc))
+                    byCrc[chunk.Crc] = (chunk.Offset, chunk.Size);
 
             var dir = DecompressChunk(dchunk.Offset, dchunk.Size);
             using (var dms = new MemoryStream(dir))
@@ -48,25 +54,36 @@ namespace VisualEQ.LegacyFileReader
                 using (var dbr = new BinaryReader(dms))
                 {
                     var fileCount = dbr.ReadUInt32();
-                    // Was Debug.Assert(fileCount == chunks.Count). Same reason as the
-                    // magic check above — this trips on Velious character S3Ds
-                    // (velketor_chr, greatdivide_chr, ...) whose directory chunk declares
-                    // fewer files than the header's non-directory chunk count. Debug.Assert
-                    // hard-killed the process on any decode of an affected zone; a real
-                    // exception lets the caller show a status-line failure and keep running.
-                    if (fileCount != chunks.Count)
-                        throw new InvalidDataException(
-                            $"S3D/PFS directory declares {fileCount} files but the header has {chunks.Count} non-directory chunks in '{fn}'. " +
-                            "The archive may be malformed, or the reader may need to tolerate extra chunks.");
                     for (var i = 0; i < fileCount; ++i)
                     {
-                        var str = Encoding.ASCII.GetString(dbr.ReadBytes(dbr.ReadInt32())).TrimEnd('\0');
-                        Files[str.ToLower()] = (chunks[i].Offset, chunks[i].Size);
+                        var str = Encoding.ASCII.GetString(dbr.ReadBytes(dbr.ReadInt32())).TrimEnd('\0').ToLower();
+                        // The client never reads this list of names, so it can hold one with no
+                        // data: greatdivide_chr still lists growthplane_chr.wld and velketor_chr
+                        // still lists kael_chr.wld. The client can't open those, so skip them.
+                        if (byCrc.TryGetValue(NameCrc(str), out var chunk))
+                            Files[str] = chunk;
                     }
                 }
             }
         }
 
+        // The client's file name hash (eqgfx_dx7.dll, FUN_10054b80): CRC-32, polynomial 0x04C11DB7,
+        // most significant bit first, starting at 0, over the lowercase name and its null.
+        static uint NameCrc(string name)
+        {
+            uint crc = 0;
+            foreach (var b in Encoding.ASCII.GetBytes(name + '\0'))
+            {
+                crc ^= (uint) b << 24;
+                for (var i = 0; i < 8; ++i)
+                    crc = (crc & 0x80000000) != 0 ? (crc << 1) ^ 0x04C11DB7 : crc << 1;
+            }
+            return crc;
+        }
+
+        // A chunk is a run of zlib blocks, each with its compressed and inflated length in front.
+        // The client (eqgfx_dx7.dll, FUN_10051e80) inflates each block in full and rejects damaged
+        // ones. We also require the exact declared length, so no part of a file is left at zero.
         byte[] DecompressChunk(uint offset, uint tsize)
         {
             Fp.Position = offset;
@@ -74,16 +91,40 @@ namespace VisualEQ.LegacyFileReader
             var off = 0;
             while (off < tsize)
             {
-                var dlen = Br.ReadUInt32();
-                var ilen = Br.ReadInt32();
-                var cpos = Fp.Position += 2;
-                using (var gzs = new DeflateStream(Fp, CompressionMode.Decompress, leaveOpen: true))
-                {
-                    gzs.Read(arr, off, ilen);
-                    off += ilen;
-                }
+                var bpos = Fp.Position;
+                InvalidDataException Bad(string why, Exception inner = null) => new InvalidDataException(
+                    $"Damaged data in '{Filename}': the block at offset {bpos} {why}.", inner);
 
-                Fp.Position = cpos + dlen - 2;
+                if (Fp.Length - bpos < 8)
+                    throw Bad("is cut off by the end of the archive");
+                var dlen = Br.ReadUInt32();
+                var ilen = Br.ReadUInt32();
+                if (dlen > Fp.Length - Fp.Position)
+                    throw Bad("is cut off by the end of the archive");
+                if (ilen == 0 || ilen > tsize - off)
+                    throw Bad($"declares {ilen} bytes where the file has {tsize - off} left");
+
+                var got = 0;
+                bool tooLong;
+                try
+                {
+                    using (var zs = new ZLibStream(new MemoryStream(Br.ReadBytes((int) dlen)), CompressionMode.Decompress))
+                    {
+                        // One Read can return less than asked for, so read until the block is full.
+                        int n;
+                        while (got < ilen && (n = zs.Read(arr, off + got, (int) ilen - got)) > 0)
+                            got += n;
+                        // Reading past the end also makes zlib verify the block's checksum.
+                        tooLong = got == ilen && zs.ReadByte() != -1;
+                    }
+                }
+                catch (InvalidDataException e)
+                {
+                    throw Bad("can't be inflated", e);
+                }
+                if (got != ilen || tooLong)
+                    throw Bad($"doesn't inflate to the {ilen} bytes it declares");
+                off += got;
             }
             return arr;
         }
