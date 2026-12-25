@@ -122,6 +122,7 @@ namespace VisualEQ.Views
             {
                 Line("- A box is for a door or portal, a wall for the edge of an outdoor zone. Draw one, or put one where you are.");
                 Line("- A box is as deep as it is wide. For a wide doorway, put small ones side by side with \"Duplicate\".");
+                Line("- A box has no height limit until you give it one, so it also catches players on a floor above it that they can see it from. Use \"Limit the height\" under \"Shape and size\", or drag its top or bottom.");
                 Line("- \"Doesn't work as a wall\": the server only looks at which side of a wall you are on, and there a part of the zone itself is on that side. Press \"Use ... instead\" to get boxes.");
                 Line("- Red in the list: the line never works, or players land in another line that sends them on at once.");
                 Line("- Where players land is picked and dragged like everything else. \"See where they land\" takes you there, also to another zone.");

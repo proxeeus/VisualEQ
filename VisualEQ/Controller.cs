@@ -3722,7 +3722,10 @@ namespace VisualEQ
                         candidates.Add(new ZonePointEditor.Handle { ZonePointId = zp.Row.Id, Kind = kind, ScenePos = pos });
                     }
 
-                    var zHalf = zp.Row.MaxZDiff == 0 ? 2000f : System.MathF.Max(1f, zp.Row.MaxZDiff);
+                    // On the box as it is drawn. Dragging one gives a box without a limit its height.
+                    var zHalf = zp.Row.MaxZDiff == 0
+                        ? ZonePointSystem.ZonePointPrimitiveBuilder.InfiniteZHalfExtent
+                        : System.MathF.Max(1f, zp.Row.MaxZDiff);
                     var faceZm = new Vector3(c.X, c.Y, c.Z - zHalf);
                     var faceZp = new Vector3(c.X, c.Y, c.Z + zHalf);
                     AddHandleCross(built.Lines, faceZm, handleArm, selectedHandleClr);

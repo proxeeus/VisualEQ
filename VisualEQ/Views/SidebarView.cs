@@ -2459,6 +2459,65 @@ namespace VisualEQ.Views
             _zpOwnedHeadingSliderWasActive = sliderActive;
         }
 
+        // The height of a box (MaxZDiff) goes as far up as down from its middle, and 0 means no limit.
+        private int? _zpHeightRowId;    // set while the slider is held
+        private int  _zpHeightBefore;
+
+        void RenderBoxHeight(VisualEQ.ZonePointSystem.ZonePoint zp, bool editable)
+        {
+            var height = zp.Row.MaxZDiff;
+            if (!editable) ImGui.Text(height == 0 ? "Height: no limit" : $"Height: {height} up and down");
+            else
+            {
+                var limited = height != 0;
+                if (ImGui.Checkbox($"Limit the height###{Id}zpHLim", ref limited) && limited != (height != 0))
+                {
+                    FinishEdits();
+                    // Starts as high as the box is drawn without a limit, so it stays the same on screen.
+                    RecordHeight(zp, height, limited ? (int)VisualEQ.ZonePointSystem.ZonePointPrimitiveBuilder.InfiniteZHalfExtent : 0);
+                }
+                if (zp.Row.MaxZDiff != 0)
+                {
+                    var before = _zpHeightRowId == zp.Row.Id ? _zpHeightBefore : zp.Row.MaxZDiff;
+                    var value = (float)zp.Row.MaxZDiff;
+                    // The slider is finer at the low end, where most boxes are.
+                    var changed = ImGui.SliderFloat($"###{Id}zpH", ref value, 1f, Math.Max(200f, before), "%.0f up and down", 2f);
+                    var active = ImGui.IsAnyItemActive();
+                    // Not while it is held: it would cover the line below, which says what the box does.
+                    if (!active) Look.Tip("From the middle of the box. Ctrl + click to type a number.");
+                    if (active && _zpHeightRowId != zp.Row.Id)
+                    {
+                        FinishHeight();
+                        _zpHeightRowId = zp.Row.Id;
+                        _zpHeightBefore = before;
+                    }
+                    if (changed) zp.MarkResized(zp.Row.Zrange, (int)Math.Min(50000f, Math.Max(1f, (float)Math.Round(value))));
+                    if (!active) FinishHeight();
+                }
+            }
+
+            // The server skips a player whose head (10 above the feet) is under the middle of the box.
+            height = zp.Row.MaxZDiff;
+            var below = zp.HasSourceWildcard ? height : height == 0 ? 10 : Math.Min(10, height);
+            Look.Wrapped(height == 0
+                ? zp.HasSourceWildcard ? "It works at every height." : $"It works from {below} below its middle, and at any height above."
+                : $"It works from {below} below its middle to {height} above.", Look.Dim);
+        }
+
+        void RecordHeight(VisualEQ.ZonePointSystem.ZonePoint zp, int before, int after)
+        {
+            if (before != after)
+                _view.Controller.RecordAction(new VisualEQ.EditSystem.ZonePointResizeAction(zp, zp.Row.Zrange, zp.Row.Zrange, before, after));
+        }
+
+        void FinishHeight()
+        {
+            if (!_zpHeightRowId.HasValue) return;
+            var zp = _view.Controller.ZonePointManager.ZonePoints.FirstOrDefault(p => p.Row.Id == _zpHeightRowId.Value);
+            _zpHeightRowId = null;
+            if (zp != null) RecordHeight(zp, _zpHeightBefore, zp.Row.MaxZDiff);
+        }
+
         // ─── Field render helpers ────────────────────────────────────────────────────
         //
         // Common pattern:
