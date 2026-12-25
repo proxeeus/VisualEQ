@@ -34,6 +34,7 @@ namespace VisualEQ.Views
         private readonly DatabaseFormWidget _dbForm;
 
         private readonly byte[] _eqPath  = new byte[512];
+        private readonly byte[] _questsPath = new byte[512];
         private readonly byte[] _filter  = new byte[64];
 
         private IReadOnlyList<string> Zones => _controller.Assets.Zones;
@@ -78,6 +79,7 @@ namespace VisualEQ.Views
             _controller = controller;
             _dbForm = new DatabaseFormWidget(controller);
             Write(_eqPath, controller.Settings.EqInstallPath ?? "");
+            Write(_questsPath, controller.Settings.QuestsPath ?? "");
         }
 
         public override void Render(Gui gui)
@@ -175,6 +177,16 @@ namespace VisualEQ.Views
                 _controller.OpenClient();
                 _statusOk = Zones.Count > 0;
                 _status   = _statusOk ? $"EQ path saved: {Zones.Count} zones." : "No EverQuest zones in that folder.";
+            }
+
+            ImGui.Text("Server quests folder (Grid Health looks up quest grids here):");
+            ImGui.InputText($"###{Id}qp", _questsPath, (uint)_questsPath.Length, InputTextFlags.Default, null);
+            if (ImGui.Button($"Save Quests Path###{Id}qs", new Vector2(160, 28)))
+            {
+                _controller.Settings.QuestsPath = Read(_questsPath).Trim();
+                SettingsManager.Save(_controller.Settings);
+                _statusOk = System.IO.Directory.Exists(_controller.Settings.QuestsPath);
+                _status   = _statusOk ? "Quests path saved." : "That quests folder doesn't exist.";
             }
 
             ImGui.Separator();

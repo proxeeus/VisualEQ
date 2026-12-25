@@ -156,14 +156,16 @@ namespace VisualEQ.Views
         public const string SectionWaypointInfo = "waypoint_info";
         public const string SectionSpawnList    = "spawn_list";
         public const string SectionGridList     = "grid_list";
+        public const string SectionGridHealth   = "grid_health";
         public const string SectionZonePoints   = "zone_points";
         public const string SectionTeleport     = "teleport";
         public const string SectionModelEditor  = "model_editor";
         public const string SectionNpcDetails   = "npc_details";
 
-        static readonly string[] DefaultOrder = { SectionStatus, SectionPending, SectionSpawnInfo, SectionNpcDetails, SectionWaypointInfo, SectionSpawnList, SectionGridList, SectionZonePoints, SectionModelEditor, SectionTeleport };
+        static readonly string[] DefaultOrder = { SectionStatus, SectionPending, SectionSpawnInfo, SectionNpcDetails, SectionWaypointInfo, SectionSpawnList, SectionGridList, SectionGridHealth, SectionZonePoints, SectionModelEditor, SectionTeleport };
 
         private readonly SidebarView _view;
+        private readonly GridHealthSection _gridHealth;
 
         // Resize IS allowed — ResizeFromAnySide lets the user drag the right edge directly.
         // Height is forced to full window height each frame via SetWindowSize.
@@ -546,6 +548,7 @@ namespace VisualEQ.Views
         public SidebarWidget(SidebarView view)
         {
             _view = view;
+            _gridHealth = new GridHealthSection(view.Controller, Id.ToString(), FlyToAndSelect);
 
             var settings = view.Controller.Settings;
             _width = settings.SidebarWidth > 0 ? settings.SidebarWidth : DefaultWidth;
@@ -1471,6 +1474,7 @@ namespace VisualEQ.Views
                 case SectionWaypointInfo: RenderWaypointInfoSection(index); break;
                 case SectionSpawnList:    RenderSpawnListSection(index); break;
                 case SectionGridList:     RenderGridListSection(index); break;
+                case SectionGridHealth:   RenderGridHealthSection(index); break;
                 case SectionZonePoints:   RenderZonePointsSection(index); break;
                 case SectionTeleport:     RenderTeleportSection(index); break;
                 case SectionModelEditor:  RenderModelEditorSection(index); break;
@@ -2304,14 +2308,7 @@ namespace VisualEQ.Views
             }
         }
 
-        static readonly string[] GridTypeLabels =
-        {
-            "Circular",
-            "Random10",
-            "Patrol",
-            "One-way",
-            "Random5",
-        };
+        static readonly string[] GridTypeLabels = VisualEQ.GridHealth.GridHealthAnalyzer.TypeNames;
 
         static readonly string[] GridType2Labels =
         {
@@ -3122,6 +3119,13 @@ namespace VisualEQ.Views
         {
             _view.Controller.SpawnManager.Select(sp.Model);
             _view.Controller.FrameSelection();
+        }
+
+        void RenderGridHealthSection(int index)
+        {
+            RenderReorderHandles(index, "gh");
+            if (ImGui.CollapsingHeader($"Grid Health###{Id}gh", 0))
+                _gridHealth.Render();
         }
 
         // Grid List — every grid in the current zone, attached AND orphan. Clicking a row
