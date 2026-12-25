@@ -118,6 +118,8 @@ namespace VisualEQ.Views
             ImGui.Text("  effective % is shown next to its weight.");
             ImGui.Text("- Picking a grid in the Grid List flies the camera to its");
             ImGui.Text("  first waypoint. Grids with no spawn draw in magenta.");
+            ImGui.Text("- Grid Health lists the zone's grids worst first: broken,");
+            ImGui.Text("  recorded walks, and grids locked by a quest. Read-only.");
             ImGui.Text("- Grid mode (sidebar toggle) turns LMB double-clicks into");
             ImGui.Text("  waypoint placements on the selected grid.");
             ImGui.Text("- NPC / FK pickers are floating windows — drag by the title");

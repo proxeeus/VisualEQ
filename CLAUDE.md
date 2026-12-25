@@ -148,6 +148,9 @@ Design: `SpawnPoint` **wraps** `AniModelInstance` — the engine renders raw `An
 - `IDbConnectionFactory` → `MySqlConnectionFactory` (built from `DatabaseSettings`). `TestConnectionAsync()` returns `(bool, string)`. Repositories accept `IDbConnectionFactory` via `RepositoryBase`.
 - `ISpawnRepository`: `GetZoneSpawnsAsync` (simple), `GetZoneSpawnsFullAsync` (full compound records), `GetSpawnByIdAsync`, `UpdateSpawnLocationAsync`.
 - `SqlQueries` — every column that Dapper needs is aliased with `AS PascalCase` (e.g. `spawngroupID AS SpawnGroupId`) to make mapping deterministic across drivers.
+- **Grid Health** (`VisualEQ/GridHealth/`, drawn by `Views/GridHealthSection.cs`) is read-only. `GridRoute` recovers the route behind a recorded grid, `QuestScripts` reads the zone's scripts from `Settings.QuestsPath`, `GridHealthAnalyzer` combines them. No GL or DB in there; it runs on a background thread over a snapshot.
+- **Scripts count waypoints by position, from 0** (`e.wp`, `$wp`), not by `grid_entries.number`. Adding or removing a waypoint before that position moves the quest event. Quests also use grids that no `spawn2` row mentions (`eq.start(grid)`, `spawn2(npc, grid, ...)`).
+- `grid.type` values are the server's (`GridHealthAnalyzer.TypeNames`): 2 is random, **3 is patrol**.
 - Grid keying is `(zoneid, id)`. `GetZoneId` fetches `zone.zoneidnumber` by `short_name` — always filter `grid_entries` by both.
 - Always check the database schema in the database configured in eqemu_config.json at c:\eqemu
 

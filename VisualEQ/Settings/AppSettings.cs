@@ -22,6 +22,10 @@ namespace VisualEQ.Settings
         // Root of the user's EverQuest install that zones and models are read from.
         public string EqInstallPath { get; set; } = @"C:\Program Files (x86)\EverQuest";
 
+        // The server's quests folder (one subfolder per zone). Grid Health reads it to find the grids
+        // that quest scripts depend on. Never written to.
+        public string QuestsPath { get; set; } = "";
+
         // Sidebar layout persistence. Width in pixels. Section order is a list of section IDs
         // (see SidebarWidget.Section* constants) — empty list means "use default order".
         public float SidebarWidth { get; set; } = 380f;
