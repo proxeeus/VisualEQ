@@ -50,6 +50,11 @@ namespace VisualEQ.Views
             controller.SpawnManager.SpawnSelected += sp => SelectedSpawn = sp;
             controller.ZoneChanged += OnZoneChanged;
             controller.UnsavedChangesOnClearRequested += () => ShowF10Warning = true;
+            controller.Note += text =>
+            {
+                StatusMessage = text;
+                MessageTimer = 8f;
+            };
             controller.PendingPlacementRequested += () => ShowNpcPicker = true;
         }
 
@@ -77,6 +82,7 @@ namespace VisualEQ.Views
 
         void OnZoneChanged(string zone)
         {
+            StatusMessage = "";
             if (zone == null) HideWidget();
             else ShowWidget();
         }
@@ -798,11 +804,15 @@ namespace VisualEQ.Views
             if (ImGui.Button($"Save first###{Id}f10C", sz))
             {
                 _view.ShowF10Warning = false;
+                _view.Controller.ForgetNextZone();
                 BeginCommit();
             }
             ImGui.SameLine();
             if (ImGui.Button($"Cancel###{Id}f10X", sz))
+            {
                 _view.ShowF10Warning = false;
+                _view.Controller.ForgetNextZone();
+            }
 
             ImGui.EndWindow();
         }

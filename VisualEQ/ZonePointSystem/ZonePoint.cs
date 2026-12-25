@@ -62,6 +62,30 @@ namespace VisualEQ.ZonePointSystem
 
         public Vector3 SceneTarget => new Vector3(Row.TargetY, Row.TargetX, Row.TargetZ);
 
+        public bool SameZone => string.Equals(Row.Zone, Row.TargetZone, System.StringComparison.OrdinalIgnoreCase);
+
+        // What the server keeps (CheckTrilogyZoneLines): any axis of a box, only the place along a wall.
+        public bool KeepsX => Row.UseNewZoning == 0 ? Row.KeepX == 1 || ZonePointWildcards.IsWildcard(Row.TargetX) : Row.UseNewZoning == 2 && Row.KeepX == 1;
+        public bool KeepsY => Row.UseNewZoning == 0 ? Row.KeepY == 1 || ZonePointWildcards.IsWildcard(Row.TargetY) : Row.UseNewZoning == 1 && Row.KeepY == 1;
+        public bool KeepsZ => Row.UseNewZoning == 0 && (Row.KeepZ == 1 || ZonePointWildcards.IsWildcard(Row.TargetZ));
+
+        // Where someone lands who takes the line at its own position, in scene space. Not in the middle of
+        // MinVert and MaxVert: many walls have numbers of the wrong axis there. Can still have a wildcard.
+        public Vector3 SceneLanding => new Vector3(
+            KeepsY ? Row.Y : Row.TargetY,
+            KeepsX ? Row.X : Row.TargetX,
+            KeepsZ ? Row.Z : Row.TargetZ);
+
+        // The landing on screen isn't the one in the database.
+        public bool LandingNotSaved => IsPendingInsert || Row.TargetZone != OriginalTargetZone ||
+            Row.TargetX != OriginalTargetX || Row.TargetY != OriginalTargetY || Row.TargetZ != OriginalTargetZ ||
+            Row.KeepX != OriginalKeepX || Row.KeepY != OriginalKeepY || Row.KeepZ != OriginalKeepZ;
+
+        // The way a player faces after landing, in scene space. The row has half of the server's 0-512;
+        // 0 is north, which is +X in the scene.
+        public Vector3 SceneFacing => Vector3.Normalize(Vector3.Transform(new Vector3(1, 0, 0),
+            SpawnSystem.SpawnManager.HeadingToRotation(Row.Heading * 2f)));
+
         public bool HasSourceWildcard =>
             ZonePointWildcards.IsWildcard(Row.X) || ZonePointWildcards.IsWildcard(Row.Y);
 

@@ -84,6 +84,10 @@ namespace VisualEQ.Views
 
         public override void Render(Gui gui)
         {
+            // On the way from one zone to the next (Controller.GoToOtherEnd).
+            if (_controller.CurrentZoneName == null && _loadPhase == LoadPhase.None && _controller.NextZone != null)
+                BeginLoad(_controller.NextZone);
+
             // Menu is hidden once a zone is loaded (unless a load is in flight).
             if (_controller.CurrentZoneName != null && _loadPhase == LoadPhase.None) return;
 
@@ -302,6 +306,7 @@ namespace VisualEQ.Views
                     EditBufferManager.DeleteForZone(_recoveryBuffer.Zone);
                 else if (cancel)
                 {
+                    _controller.ForgetNextZone();
                     _controller.ClearCurrentZone();
                     _loadPhase = LoadPhase.None;
                     _loadingZone = null;
@@ -431,6 +436,7 @@ namespace VisualEQ.Views
                         break;
 
                     case LoadPhase.Done:
+                        _controller.ShowNextEnd();
                         _loadPhase = LoadPhase.None;
                         _loadingZone = null;
                         _loadProgress = 0f;
@@ -440,6 +446,7 @@ namespace VisualEQ.Views
             }
             catch (Exception ex)
             {
+                _controller.ForgetNextZone();
                 _status   = $"Load failed: {ex.Message}";
                 _statusOk = false;
                 Console.WriteLine($"[MainMenu] Load '{_loadingZone}' failed at {_loadPhase}: {ex}");

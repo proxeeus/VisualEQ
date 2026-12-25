@@ -1033,6 +1033,7 @@ namespace VisualEQ
 
             // Forward model selection to SpawnManager.
             modelSelector.OnSelectionChanged += SpawnManager.Select;
+            ZonePointManager.ZonePointSelected += _ => _landingShown = null;
 
             // Keep ModelSelector in sync with the mode toggle.
             EditModeChanged += enabled => modelSelector.EditModeEnabled = enabled;
@@ -1360,13 +1361,108 @@ namespace VisualEQ
             // Incoming rows' spatial anchor is the landing pad at SceneTarget (not the
             // source coord, which is in another zone anyway).
             var anchor  = zp.IsIncoming ? zp.SceneTarget : zp.SceneCenter;
-            // 999999 means "anywhere", not a place: look at the middle of the zone on that axis.
+            anchor = SomewhereInZone(anchor);
+            Camera.Position = anchor - forward * 60f + new Vector3(0, 0, 20f);
+            Camera.LookAt(anchor);
+        }
+
+        // 999999 means "anywhere", not a place: the middle of the zone on that axis.
+        Vector3 SomewhereInZone(Vector3 place)
+        {
             var bounds = Engine.ZoneBounds;
             var middle = bounds.HasValue ? (bounds.Value.Min + bounds.Value.Max) * 0.5f : Vector3.Zero;
             float Place(float at, float mid) => ZonePointSystem.ZonePointWildcards.IsWildcard(at) ? mid : at;
-            anchor = new Vector3(Place(anchor.X, middle.X), Place(anchor.Y, middle.Y), Place(anchor.Z, middle.Z));
-            Camera.Position = anchor - forward * 60f + new Vector3(0, 0, 20f);
-            Camera.LookAt(anchor);
+            return new Vector3(Place(place.X, middle.X), Place(place.Y, middle.Y), Place(place.Z, middle.Z));
+        }
+
+        // ─── From one end of a zone line to the other ────────────────────────────────
+
+        // The end to show once its zone is open.
+        sealed class LineEnd
+        {
+            public string From, Zone;
+            public int LineId;
+            public bool IsLanding;
+            public Vector3 At, Facing;
+            public bool Roughly;      // LandsAlongWall
+            public bool NotSaved;
+        }
+        LineEnd _nextEnd;
+
+        // The zone that the start screen has to open next, instead of showing its list.
+        public string NextZone => _nextEnd?.Zone;
+        public void ForgetNextZone() => _nextEnd = null;
+
+        // The line of this zone whose landing the camera was sent to.
+        ZonePoint _landingShown;
+        public bool LandingShown(ZonePoint zp) => ReferenceEquals(_landingShown, zp);
+
+        // One line for the bottom bar.
+        public event Action<string> Note;
+
+        // Players land anywhere along a long line, so the height in the row can be off at the place shown.
+        static bool LandsAlongWall(ZonePoint zp) => zp.Row.UseNewZoning != 0 && (zp.KeepsX || zp.KeepsY);
+
+        // From a line to where its players land and back, also when that is in another zone.
+        public void GoToOtherEnd(ZonePoint zp)
+        {
+            if (!zp.IsIncoming && zp.SameZone)
+            {
+                if (LandingShown(zp))
+                {
+                    _landingShown = null;
+                    FrameZonePointSelection();
+                    return;
+                }
+                _landingShown = zp;
+                LookAtLanding(zp.SceneLanding, zp.SceneFacing, LandsAlongWall(zp));
+                return;
+            }
+            _nextEnd = zp.IsIncoming
+                ? new LineEnd { Zone = zp.Row.Zone, LineId = zp.Row.Id }
+                : new LineEnd
+                {
+                    From = zp.Row.Zone, Zone = zp.Row.TargetZone, LineId = zp.Row.Id, IsLanding = true, At = zp.SceneLanding, Facing = zp.SceneFacing,
+                    Roughly = LandsAlongWall(zp), NotSaved = zp.LandingNotSaved,
+                };
+            RequestClearCurrentZone();
+        }
+
+        // The zone that GoToOtherEnd asked for is open.
+        public void ShowNextEnd()
+        {
+            var end = _nextEnd;
+            _nextEnd = null;
+            if (end == null || !string.Equals(end.Zone, CurrentZoneName, StringComparison.OrdinalIgnoreCase)) return;
+
+            var line = (end.IsLanding ? ZonePointManager.IncomingPoints : ZonePointManager.ZonePoints).FirstOrDefault(z => z.Row.Id == end.LineId);
+            if (!end.IsLanding)
+            {
+                if (line == null) return;
+                ZonePointManager.Select(line);
+                FrameZonePointSelection();
+                return;
+            }
+            // This zone has the saved landing, which would be the wrong one to pick.
+            if (end.NotSaved) Note?.Invoke($"Players will land here once you save {end.From}");
+            else if (line != null) ZonePointManager.Select(line);
+            LookAtLanding(end.At, end.Facing, end.Roughly);
+        }
+
+        // From behind the player, the way they face.
+        void LookAtLanding(Vector3 at, Vector3 facing, bool roughly)
+        {
+            at = SomewhereInZone(at);
+            if (roughly && Collider != null && Engine.ZoneBounds.HasValue)
+            {
+                // The floor at about the landing's height, or else the ground as seen from the sky: starting
+                // there would find the roof of a gate first.
+                var floor = Collider.FindIntersection(at + new Vector3(0, 0, 10f), new Vector3(0, 0, -1));
+                if (!floor.HasValue || at.Z - floor.Value.Item2.Z > 50f)
+                    floor = Collider.FindIntersection(new Vector3(at.X, at.Y, Engine.ZoneBounds.Value.Max.Z + 10f), new Vector3(0, 0, -1));
+                if (floor.HasValue) at.Z = floor.Value.Item2.Z;
+            }
+            LookAlong(at, new[] { at + facing * 10f });
         }
 
         // Grid analogue of FrameSelection — flies the camera to the first waypoint of the

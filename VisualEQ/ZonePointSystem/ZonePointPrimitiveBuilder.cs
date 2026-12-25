@@ -117,6 +117,8 @@ namespace VisualEQ.ZonePointSystem
                 // check + on-screen off-view arrow, both out of scope for v1).
                 if (SameZoneTarget(zp))
                 {
+                    // The picked one shows its landing like the lines from other zones do.
+                    if (isSelected && !zp.HasTargetWildcard) EmitIncomingPad(zp, true, lines, tris);
                     var target = zp.SceneTarget;
                     // Tiny 3D crosshair marking the landing coord.
                     const float arm = 6f;
@@ -133,9 +135,7 @@ namespace VisualEQ.ZonePointSystem
             return new Output { Lines = lines, Tris = tris };
         }
 
-        static bool SameZoneTarget(ZonePoint zp) =>
-            !string.IsNullOrEmpty(zp.Row.TargetZone) &&
-            string.Equals(zp.Row.Zone, zp.Row.TargetZone, System.StringComparison.OrdinalIgnoreCase);
+        static bool SameZoneTarget(ZonePoint zp) => !string.IsNullOrEmpty(zp.Row.TargetZone) && zp.SameZone;
 
         // ─── Box mode ────────────────────────────────────────────────────────────────
         // Public so the interactive hit-test in ZonePointEditor can compute the exact
@@ -377,8 +377,7 @@ namespace VisualEQ.ZonePointSystem
             // in-game. (Was (0,1,0) = scene +Y = DB +X = west at heading 0 — 90°
             // right of correct, which made every arrow-vs-in-game comparison off by
             // exactly one cardinal.)
-            var rot           = VisualEQ.SpawnSystem.SpawnManager.HeadingToRotation(zp.Row.Heading * 2f);
-            var forward       = Vector3.Normalize(Vector3.Transform(new Vector3(1, 0, 0), rot));
+            var forward       = zp.SceneFacing;
             var arrowStart    = padCenter;
             var arrowEnd      = arrowStart + forward * arrowLength;
 
