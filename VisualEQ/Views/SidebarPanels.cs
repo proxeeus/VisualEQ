@@ -395,10 +395,28 @@ namespace VisualEQ.Views
             : line.Health == ZonePointHealth.Red ? ("never works", Look.Red)
             : ((string)null, (Vector4?)null);
 
-        // What the server keeps (CheckTrilogyZoneLines): any axis of a box, only the place along a wall.
-        static bool KeepsX(TrilogyZonePoint r) => r.UseNewZoning == 0 ? r.KeepX == 1 || Wildcards.IsWildcard(r.TargetX) : r.UseNewZoning == 2 && r.KeepX == 1;
-        static bool KeepsY(TrilogyZonePoint r) => r.UseNewZoning == 0 ? r.KeepY == 1 || Wildcards.IsWildcard(r.TargetY) : r.UseNewZoning == 1 && r.KeepY == 1;
-        static bool KeepsZ(TrilogyZonePoint r) => r.UseNewZoning == 0 && (r.KeepZ == 1 || Wildcards.IsWildcard(r.TargetZ));
+        // To where the players of a line land, or from there to the line. True: another zone may open now.
+        bool OtherEndButton(ZonePoint zp)
+        {
+            var ctrl = _view.Controller;
+            var zone = zp.IsIncoming ? zp.Row.Zone : zp.Row.TargetZone;
+            if (string.IsNullOrEmpty(zone)) return false;
+            var here = !zp.IsIncoming && zp.SameZone;
+            if (!here && !ctrl.Assets.HasZone(zone))
+            {
+                Look.Wrapped($"Your EverQuest folder has no zone \"{zone}\".", Look.Dim);
+                return false;
+            }
+            var label = zp.IsIncoming ? "See where they come from"
+                : !ctrl.LandingShown(zp) ? "See where they land"
+                : IsBox(zp) ? "Back to the box" : "Back to the wall";
+            var clicked = ImGui.Button($"{label}###{Id}zpEnd", new Vector2(200, 24));
+            if (!here) Look.Tip($"Opens {zone}");
+            if (!clicked) return false;
+            FinishEdits();
+            ctrl.GoToOtherEnd(zp);
+            return !here;
+        }
 
         void RenderLinePanel()
         {
@@ -411,6 +429,7 @@ namespace VisualEQ.Views
             ImGui.Text(zp.IsIncoming ? $"Players from {row.Zone} land here" : $"Takes players to {row.TargetZone}");
             if (zp.IsPendingInsert) ImGui.Text("New, not saved yet", Look.Orange);
             else if (zp.IsDirty) ImGui.Text("Changed, not saved yet", Look.Orange);
+            if (OtherEndButton(zp)) return;
             ImGui.Spacing();
 
             if (zp.IsIncoming)
@@ -470,7 +489,7 @@ namespace VisualEQ.Views
             RenderTargetZoneField(zp, editable);
             ImGui.Spacing();
             ImGui.Text("Lands at");
-            bool keepX = KeepsX(row), keepY = KeepsY(row), keepZ = KeepsZ(row);
+            bool keepX = zp.KeepsX, keepY = zp.KeepsY, keepZ = zp.KeepsZ;
             RenderLandingField(zp, "x", LineField.TargetX, () => row.TargetX, v => row.TargetX = v, keepX, editable);
             RenderLandingField(zp, "y", LineField.TargetY, () => row.TargetY, v => row.TargetY = v, keepY, editable);
             RenderLandingField(zp, "z", LineField.TargetZ, () => row.TargetZ, v => row.TargetZ = v, keepZ, editable);

@@ -124,7 +124,7 @@ namespace VisualEQ.Views
                 Line("- A box is as deep as it is wide. For a wide doorway, put small ones side by side with \"Duplicate\".");
                 Line("- \"Doesn't work as a wall\": the server only looks at which side of a wall you are on, and there a part of the zone itself is on that side. Press \"Use ... instead\" to get boxes.");
                 Line("- Red in the list: the line never works, or players land in another line that sends them on at once.");
-                Line("- Where players land is picked and dragged like everything else.");
+                Line("- Where players land is picked and dragged like everything else. \"See where they land\" takes you there, also to another zone.");
             }
 
             ImGui.Spacing();
