@@ -2823,9 +2823,9 @@ namespace VisualEQ.Views
                 .OrderByDescending(g => g.DeletedAt)
                 .Take(maxItems)
                 .ToList();
+            // All of them: a whole zone can be cleaned at once, and each grid can be reverted here.
             var recentRewrites = buffer.GridRewrites.Values
-                .OrderByDescending(g => g.LastModifiedAt)
-                .Take(maxItems)
+                .OrderBy(g => g.GridId)
                 .ToList();
             var hidden = total - recentRewrites.Count
                 - recentSpawns.Count - recentSpawnDeletes.Count - recentSpawnInserts.Count - recentGrids.Count

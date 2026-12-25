@@ -16,7 +16,12 @@ namespace VisualEQ.GridHealth
         public List<(int From, int To)> Blocked = new List<(int, int)>();   // indices into After
         public int PausesDropped;                               // paused there now and then, but mostly walked past
 
+        public bool Recording;                                  // rebuilt from a recording, not just thinned
+
         public bool Saves => After.Count < Before.Count;
+        public bool Strays => Drift > GridHealthAnalyzer.MaxDrift;
+        // Thinning never adds a line through a wall: a blocked one was in the old route already.
+        public bool NeedsLook => Strays || (Recording && Blocked.Count > 0);
 
         // Pairs of waypoints the NPC walks between, the way back to the first one included.
         public IEnumerable<(int From, int To)> Legs() => LegsOf(After.Count, ToType);
@@ -50,6 +55,7 @@ namespace VisualEQ.GridHealth
                 ? FromRecording(before, points, keep, type, clear)
                 : FromThinning(before, points, keep, type, clear);
             plan.GridId = report.Id;
+            plan.Recording = report.Status == GridStatus.Recording;
             plan.FromType = type;
             plan.Before = before;
             for (var i = 0; i < plan.After.Count; i++) plan.After[i].Number = before[0].Number + i;

@@ -50,6 +50,13 @@ namespace VisualEQ.Views
         GridCleaning _plan;
         GridReport _planFor;
 
+        // Cleaning the whole zone: planned again whenever the report changes while it's open.
+        bool _zoneOpen;
+        Task<ZoneCleaning> _zonePlanning;
+        ZoneCleaning _zonePlan;
+        GridHealthReport _zonePlanFor;
+        int _zoneBusy;              // grids left out because they have other pending edits
+
         public GridHealthSection(Controller controller, string id, Action<SpawnPoint> flyToSpawn)
         {
             _controller = controller;
@@ -89,6 +96,23 @@ namespace VisualEQ.Views
                     kind.Color);
             }
 
+            if (_zoneOpen) RenderZone();
+            else RenderList(grids);
+
+            var picked = _selected.HasValue ? grids.FirstOrDefault(g => g.Id == _selected.Value) : null;
+            if (picked != null) RenderDetails(picked);
+        }
+
+        void RenderList(List<GridReport> grids)
+        {
+            if (grids.Any(g => g.Status == GridStatus.Recording || g.Status == GridStatus.Thinnable) &&
+                ImGui.Button($"Clean the whole zone...###{_id}ghZ", new Vector2(200, 26)))
+            {
+                _zoneOpen = true;
+                _zonePlan = null;
+                _zonePlanFor = null;
+            }
+
             ImGui.Combo($"###{_id}ghF", ref _filter, FilterLabels);
             ImGui.SameLine();
             // Changes in VisualEQ are picked up by themselves; edited quest scripts are not.
@@ -107,9 +131,84 @@ namespace VisualEQ.Views
                 if (clicked) Pick(g);
             }
             ImGui.EndChild();
+        }
 
-            var picked = _selected.HasValue ? grids.FirstOrDefault(g => g.Id == _selected.Value) : null;
-            if (picked != null) RenderDetails(picked);
+        void RenderZone()
+        {
+            PlanZone();
+            if (ImGui.Button($"Back to the list###{_id}ghB", new Vector2(200, 22))) { _zoneOpen = false; return; }
+
+            // Unseen cleaning leans on both checks, so it isn't offered without them.
+            if (!_report.QuestsFound) { Wrapped("Can't clean the whole zone without the quest scripts."); return; }
+            if (Collider == null) { Wrapped("Can't clean the whole zone: its geometry isn't loaded, so walls can't be checked."); return; }
+            if (_zonePlan == null) { ImGui.Text(_zonePlanning != null ? "Working out the clean routes..." : "Couldn't work out the clean routes."); return; }
+
+            var ready = _zonePlan.Ready;
+            var look = _zonePlan.Look;
+            var fresh = _zonePlanFor == _report && _zonePlanning == null;
+            var green = Kinds[(int)GridStatus.Clean].Color;
+            var orange = Kinds[(int)GridStatus.Recording].Color;
+            if (ready.Count > 0)
+            {
+                ImGui.Text($"{ready.Count} ready: {ready.Sum(p => p.Before.Count)} -> {ready.Sum(p => p.After.Count)} waypoints", green);
+                if (!_controller.EditModeEnabled) Wrapped("Turn on edit mode to stage them.");
+                else if (_controller.PendingBuffer != null &&
+                         ImGui.Button($"Stage these {ready.Count}###{_id}ghS", new Vector2(200, 26)) &&
+                         fresh && Fingerprint() == _fingerprint)
+                    StageZone(ready);
+            }
+            else if (look.Count == 0) ImGui.Text("Nothing left to clean.", green);
+            if (look.Count > 0) Wrapped($"{look.Count} to look at first: pick one, compare the routes and stage it there.", orange);
+            if (_zoneBusy > 0) Wrapped($"{_zoneBusy} left out: they have other pending edits. Commit or revert those first.");
+            if (_zonePlan.Failed > 0) Wrapped($"{_zonePlan.Failed} couldn't be worked out.", Kinds[0].Color);
+            if (ready.Count + look.Count == 0) return;
+
+            ImGui.BeginChild($"###{_id}ghZone", new Vector2(0, 190), true, WindowFlags.Default);
+            foreach (var p in look) RenderZoneRow(p, orange);
+            foreach (var p in ready) RenderZoneRow(p, green);
+            ImGui.EndChild();
+        }
+
+        void RenderZoneRow(GridCleaning p, Vector4 color)
+        {
+            var why = new List<string>();
+            if (p.Strays) why.Add($"strays {p.Drift:F1}");
+            if (p.NeedsLook && p.Blocked.Count > 0) why.Add($"{p.Blocked.Count} maybe through a wall");
+            var text = $"{p.GridId}: {p.Before.Count} -> {p.After.Count}" + (why.Count > 0 ? "  " + string.Join(", ", why) : "");
+            ImGui.PushStyleColor(ColorTarget.Text, color);
+            var clicked = ImGui.Selectable($"{text}###{_id}ghz{p.GridId}", _selected == p.GridId);
+            ImGui.PopStyleColor();
+            var report = clicked ? _report.Grids.FirstOrDefault(g => g.Id == p.GridId) : null;
+            if (report != null) Pick(report);
+        }
+
+        void PlanZone()
+        {
+            if (_zonePlanning != null && _zonePlanning.IsCompleted)
+            {
+                if (_zonePlanning.IsFaulted) Console.WriteLine($"[GridHealth] {_zonePlanning.Exception.GetBaseException()}");
+                _zonePlan = _zonePlanning.IsFaulted ? null : _zonePlanning.Result;
+                _zonePlanning = null;
+            }
+            if (_zonePlanning != null || _zonePlanFor == _report || Collider == null || !_report.QuestsFound) return;
+
+            _zonePlanFor = _report;
+            var reports = _report.Grids.Where(g => g.Status == GridStatus.Recording || g.Status == GridStatus.Thinnable).ToList();
+            var buffer = _controller.PendingBuffer;
+            var busy = new HashSet<int>(reports.Select(g => g.Id).Where(id => buffer != null && buffer.HasWaypointEdits(id)));
+            _zoneBusy = busy.Count;
+            var ids = new HashSet<int>(reports.Select(g => g.Id).Where(id => !busy.Contains(id)));
+            var waypoints = _controller.ZoneGrids.Where(z => ids.Contains(z.Grid.Id))
+                .ToDictionary(z => z.Grid.Id, z => z.Waypoints.Select(GridCleaner.Copy).ToList());
+            var walls = new WallCheck(Collider);
+            _zonePlanning = Task.Run(() => ZoneCleaner.Plan(reports, waypoints, walls.IsClear));
+        }
+
+        void StageZone(List<GridCleaning> plans)
+        {
+            var zoneIds = _controller.ZoneGrids.ToDictionary(z => z.Grid.Id, z => z.Grid.ZoneId);
+            _controller.RecordAction(new GridRewriteBatchAction(plans.Select(p =>
+                new GridRewriteAction(p.GridId, zoneIds[p.GridId], p.Before, p.FromType, p.After, p.ToType))));
         }
 
         void RenderCleaning(GridReport g)
@@ -138,8 +237,8 @@ namespace VisualEQ.Views
             RenderStageButton(g);
             if (_plan.ToType != _plan.FromType) Wrapped($"Type becomes: {GridHealthAnalyzer.TypeName(_plan.ToType)}");
             Wrapped($"It stays within {_plan.Drift:F1} units of every old waypoint." +
-                    (_plan.Drift > GridHealthAnalyzer.MaxDrift ? " That is a lot: check it against the old route." : ""),
-                _plan.Drift > GridHealthAnalyzer.MaxDrift ? Kinds[1].Color : (Vector4?)null);
+                    (_plan.Strays ? " That is a lot: check it against the old route." : ""),
+                _plan.Strays ? Kinds[1].Color : (Vector4?)null);
             var stops = _plan.After.Count(w => w.Pause > 0);
             if (stops > 0 || _plan.PausesDropped > 0)
                 Wrapped($"Waypoints with a pause: {stops}." + (_plan.PausesDropped > 0
@@ -220,7 +319,14 @@ namespace VisualEQ.Views
                 _running = null;
             }
 
-            if (_report != null && _report.Zone != _controller.CurrentZoneName) { _report = null; _selected = null; _fingerprint = 0; }
+            if (_report != null && _report.Zone != _controller.CurrentZoneName)
+            {
+                _report = null;
+                _selected = null;
+                _fingerprint = 0;
+                _zoneOpen = false;
+                _zonePlan = null;
+            }
             if (_running != null || (FrameTime < _nextCheck && _fingerprint != 0)) return;
             _nextCheck = FrameTime + RecheckSeconds;
 
@@ -253,7 +359,7 @@ namespace VisualEQ.Views
             {
                 h.Add(z.Grid.Id);
                 h.Add(z.Grid.Type);
-                foreach (var w in z.Waypoints) h.Add((w.Number, w.X, w.Y, w.Z, w.Pause, w.Centerpoint));
+                foreach (var w in z.Waypoints) h.Add((w.Number, w.X, w.Y, w.Z, w.Heading, w.Pause, w.Centerpoint));
             }
             foreach (var sp in _controller.SpawnManager.SpawnPoints)
             {

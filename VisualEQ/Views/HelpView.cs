@@ -121,6 +121,7 @@ namespace VisualEQ.Views
             ImGui.Text("- Grid Health lists the zone's grids worst first: broken,");
             ImGui.Text("  recorded walks, and grids locked by a quest. Pick a recorded");
             ImGui.Text("  or thinnable one to see its clean route and stage it.");
+            ImGui.Text("  'Clean the whole zone' stages all the safe ones at once.");
             ImGui.Text("  Committing saves the old waypoints to an undo file first.");
             ImGui.Text("- Grid mode (sidebar toggle) turns LMB double-clicks into");
             ImGui.Text("  waypoint placements on the selected grid.");
