@@ -5,13 +5,13 @@ using OpenTK.Graphics.OpenGL4;
 
 namespace VisualEQ.Engine
 {
-    // Renders path grid waypoints for the selected spawn: a polyline through the waypoints
+    // Renders path grid waypoints for the selected spawn: the way from waypoint to waypoint
     // in `number` order plus a small crosshair at each waypoint. Same dynamic VBO pattern
     // as SpawnMarkers — kept as a separate class so its style (color, width) evolves
     // independently from the state markers.
     public class PathGridRenderer
     {
-        const int MaxLines = 4096;
+        const int MaxLines = 32768;       // the way around every corner, for grids of 2000 waypoints
         const int FloatsPerVertex = 7;   // 3 pos + 4 color
 
         readonly Vao _vao;

@@ -17,11 +17,12 @@ namespace VisualEQ.GridHealth
         public int PausesDropped;                               // paused there now and then, but mostly walked past
 
         public bool Recording;                                  // rebuilt from a recording, not just thinned
+        public bool FewLaps;                                    // from GridReport: the rebuild changes the order more
 
         public bool Saves => After.Count < Before.Count;
         public bool Strays => Drift > GridHealthAnalyzer.MaxDrift;
         // Thinning never adds a line through a wall: a blocked one was in the old route already.
-        public bool NeedsLook => Strays || (Recording && Blocked.Count > 0);
+        public bool NeedsLook => Strays || FewLaps || (Recording && Blocked.Count > 0);
 
         // Pairs of waypoints the NPC walks between, the way back to the first one included.
         public IEnumerable<(int From, int To)> Legs() => LegsOf(After.Count, ToType);
@@ -56,6 +57,7 @@ namespace VisualEQ.GridHealth
                 : FromThinning(before, points, keep, type, clear);
             plan.GridId = report.Id;
             plan.Recording = report.Status == GridStatus.Recording;
+            plan.FewLaps = plan.Recording && report.FewLaps;
             plan.FromType = type;
             plan.Before = before;
             for (var i = 0; i < plan.After.Count; i++) plan.After[i].Number = before[0].Number + i;
@@ -79,15 +81,25 @@ namespace VisualEQ.GridHealth
         static GridCleaning FromRecording(List<GridEntry> before, List<Vector3> points, HashSet<int> keep, int type,
             Func<Vector3, Vector3, bool> clear)
         {
-            GridCleaning best = null;
+            var route = BestRoute(points, keep, type == GridHealthAnalyzer.Circular, clear, out var detail);
+            return FromRoute(before, points, route, type, GridRoute.MergeRadius * detail, clear);
+        }
+
+        // The loosest route with the fewest stretches through a wall.
+        internal static GridRoute BestRoute(List<Vector3> points, HashSet<int> keep, bool circular,
+            Func<Vector3, Vector3, bool> clear, out float bestDetail)
+        {
+            GridRoute best = null;
+            bestDetail = Details[0];
             var fewest = int.MaxValue;
             foreach (var detail in Details)
             {
-                var route = GridRoute.Recover(points, keep, type == GridHealthAnalyzer.Circular, detail, clear);
+                var route = GridRoute.Recover(points, keep, circular, detail, clear);
                 var blocked = route.Legs.Count(l => !clear(route.Places[l.A], route.Places[l.B]));
                 if (blocked >= fewest) continue;
                 fewest = blocked;
-                best = FromRoute(before, points, route, type, GridRoute.MergeRadius * detail, clear);
+                best = route;
+                bestDetail = detail;
                 if (blocked == 0) break;
             }
             return best;

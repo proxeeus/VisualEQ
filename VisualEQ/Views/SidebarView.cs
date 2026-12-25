@@ -1669,6 +1669,8 @@ namespace VisualEQ.Views
                 RenderSpawnPathGridPicker(sp);
             else if (record.Spawn.PathGrid > 0)
                 ImGui.Text($"Path grid: {record.Spawn.PathGrid} ({record.Waypoints.Count} waypoints)");
+            if (record.Spawn.PathGrid > 0 && _view.Controller.SelectedGridId == null && _view.Controller.PathNote != null)
+                ImGui.TextWrapped(_view.Controller.PathNote);
 
             if (sp.IsPlaceholder)
                 ImGui.Text("(placeholder model)");
@@ -3263,6 +3265,7 @@ namespace VisualEQ.Views
 
             if (ctrl.SelectedGridId.HasValue)
             {
+                if (ctrl.PathNote != null) ImGui.TextWrapped(ctrl.PathNote);
                 if (ImGui.Button($"Clear grid selection###{Id}glClear", new Vector2(200, 22)))
                     ctrl.SelectGrid(null);
             }

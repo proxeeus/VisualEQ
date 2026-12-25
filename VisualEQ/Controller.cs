@@ -3011,6 +3011,66 @@ namespace VisualEQ
             }
         }
 
+        // The ways NPCs take between waypoints, from the server's navigation mesh.
+        ServerMaps.NpcPaths _npcPaths;
+        string _npcPathsFolder;
+        int _pathLinks, _pathLost, _pathPending;
+
+        // What the lines of the shown grid mean, for the panels; null when no grid is shown.
+        public string PathNote { get; private set; }
+        public bool PathNoteIsBad { get; private set; }
+
+        void BeginNpcPaths()
+        {
+            _pathLinks = _pathLost = _pathPending = 0;
+            PathNote = null;
+            PathNoteIsBad = false;
+            if (_npcPaths == null || _npcPaths.Zone != CurrentZoneName || _npcPathsFolder != Settings.QuestsPath)
+            {
+                _npcPathsFolder = Settings.QuestsPath;
+                _npcPaths = CurrentZoneName == null ? null : new ServerMaps.NpcPaths(CurrentZoneName, _npcPathsFolder);
+            }
+            _npcPaths?.BeginFrame(Collider);
+        }
+
+        // Draws how an NPC gets from one place to the next (DB coordinates): red where the server finds
+        // no way and the NPC goes straight, faint and straight until the way is worked out.
+        void AddNpcPath(List<(Vector3 A, Vector3 B, Vector4 Color)> lines, Vector3 from, Vector3 to, Vector4 color,
+            Vector3 lift, bool count)
+        {
+            Vector3 Scene(Vector3 p) => new Vector3(p.Y, p.X, p.Z) + lift;
+
+            if (count) _pathLinks++;
+            var path = _npcPaths?.Find(from, to);
+            if (path == null)
+            {
+                if (_npcPaths != null && _npcPaths.Error == null)
+                {
+                    color.W *= 0.35f;
+                    if (count) _pathPending++;
+                }
+                lines.Add((Scene(from), Scene(to), color));
+                return;
+            }
+            if (count && path.LostAt >= 0) _pathLost++;
+            var lost = new Vector4(1f, 0.2f, 0.2f, color.W);
+            for (var i = 0; i + 1 < path.Points.Count; i++)
+                lines.Add((Scene(path.Points[i]), Scene(path.Points[i + 1]), i == path.LostAt ? lost : color));
+        }
+
+        void SetPathNote()
+        {
+            if (_pathLinks == 0) return;
+            PathNoteIsBad = _npcPaths?.Error != null || _pathLost > 0;
+            PathNote = _npcPaths?.Error != null
+                    ? $"The lines are straight, not the way NPCs walk: {_npcPaths.Error}."
+                : _pathPending > 0
+                    ? "Working out the way NPCs walk..."
+                : _pathLost > 0
+                    ? $"{_pathLost} of {_pathLinks} stretches have no way on the server's map. In red: there the NPC goes straight, through whatever is in between."
+                    : "The lines show the way the server leads the NPCs.";
+        }
+
         // Grid Health's proposal for the selected grid: drawn over a dimmed line of the current route.
         // The panel hands it over again every frame it is on screen, so it disappears with the panel.
         GridHealth.GridCleaning _gridPreview;
@@ -3023,21 +3083,22 @@ namespace VisualEQ
         }
 
         // The waypoints can't be grabbed while the preview is up: the old and new ones would be hard
-        // to tell apart, and a recording alone can use up the line budget.
+        // to tell apart.
         bool DrawGridPreview(List<(Vector3 A, Vector3 B, Vector4 Color)> lines)
         {
             var c = _gridPreview;
             if (c == null || c.GridId != SelectedGridId || FrameTime - _gridPreviewAt > 0.25f) return false;
 
             Vector3 At(Database.Models.GridEntry g) => new Vector3(g.Y, g.X, g.Z);
+            Vector3 Db(Database.Models.GridEntry g) => new Vector3(g.X, g.Y, g.Z);
             var lift = new Vector3(0, 0, 1.5f);
             var free = new Vector4(0.3f, 1f, 0.4f, 1f);
-            var blocked = new Vector4(1f, 0.25f, 0.2f, 1f);
+            var blocked = new Vector4(1f, 0.6f, 0.15f, 1f);
             var pause = new Vector4(0.4f, 0.8f, 1f, 1f);
             var old = new Vector4(1f, 0.85f, 0.2f, 0.35f);
 
             foreach (var leg in c.Legs())
-                lines.Add((At(c.After[leg.From]) + lift, At(c.After[leg.To]) + lift, c.Blocked.Contains(leg) ? blocked : free));
+                AddNpcPath(lines, Db(c.After[leg.From]), Db(c.After[leg.To]), c.Blocked.Contains(leg) ? blocked : free, lift, true);
             foreach (var w in c.After)
             {
                 var p = At(w) + lift;
@@ -3047,11 +3108,13 @@ namespace VisualEQ
                 lines.Add((p, p + new Vector3(0, 0, 12), color));
             }
             for (var i = 0; i + 1 < c.Before.Count; i++)
-                lines.Add((At(c.Before[i]), At(c.Before[i + 1]), old));
+                AddNpcPath(lines, Db(c.Before[i]), Db(c.Before[i + 1]), old, Vector3.Zero, false);
+            SetPathNote();
             return true;
         }
 
-        // Builds path grid line list for the current grid source. Priority: sidebar-picked
+        // Builds path grid line list for the current grid source: the way the server leads an NPC
+        // from waypoint to waypoint, not straight lines. Priority: sidebar-picked
         // grid (SelectedGridId, from the Grid List section, may be orphan → magenta) →
         // selected spawn's grid (amber) → empty. Also pushes the current waypoint set into
         // WaypointEditor so clicks near a crosshair can grab the waypoint before the spawn
@@ -3060,6 +3123,7 @@ namespace VisualEQ
         {
             var lines = new List<(Vector3 A, Vector3 B, Vector4 Color)>();
             var candidates = new List<Engine.WaypointEditor.Handle>();
+            BeginNpcPaths();
 
             if (Settings.ShowPathGrids && DrawGridPreview(lines))
             {
@@ -3069,6 +3133,7 @@ namespace VisualEQ
             }
 
             List<Database.Models.GridEntry> sourceWaypoints = null;
+            int? gridType = null;       // none: the grid table has no row, so its NPCs don't walk
             var baseColor = new Vector4(1f, 0.85f, 0.2f, 1f); // amber (attached)
             if (Settings.ShowPathGrids)
             {
@@ -3078,6 +3143,7 @@ namespace VisualEQ
                     if (zg != null && zg.Waypoints.Count > 0)
                     {
                         sourceWaypoints = zg.Waypoints;
+                        gridType = zg.Grid.Type;
                         if (zg.SpawnCount == 0)
                             baseColor = new Vector4(0.9f, 0.3f, 0.9f, 1f); // magenta (orphan)
                     }
@@ -3086,7 +3152,10 @@ namespace VisualEQ
                 {
                     var sp = SpawnManager.Selected;
                     if (sp != null && sp.Record.Waypoints.Count > 0)
+                    {
                         sourceWaypoints = sp.Record.Waypoints;
+                        gridType = sp.Record.Grid?.Type;
+                    }
                 }
             }
 
@@ -3102,23 +3171,30 @@ namespace VisualEQ
 
                 Vector3 ToScene(Database.Models.GridEntry g) => new Vector3(g.Y, g.X, g.Z);
 
+                // The actively-dragged waypoint is where the crosshair is, so the way follows it.
+                Vector3 Live(Database.Models.GridEntry g) =>
+                    isDragging && selectedHandle.HasValue &&
+                    selectedHandle.Value.GridId == g.GridId && selectedHandle.Value.Number == g.Number
+                        ? selectedHandle.Value.ScenePos : ToScene(g);
+                Vector3 ToDb(Vector3 scene) => new Vector3(scene.Y, scene.X, scene.Z);
+
+                var inOrder = gridType.HasValue && GridHealth.GridHealthAnalyzer.WalksInOrder(gridType.Value);
+                var faint = new Vector4(baseColor.X, baseColor.Y, baseColor.Z, 0.35f);
                 for (int i = 0; i + 1 < waypoints.Count; i++)
                 {
-                    var a = ToScene(waypoints[i]);
-                    var b = ToScene(waypoints[i + 1]);
-                    // If either endpoint is the actively-dragged waypoint, pull the live
-                    // ScenePos from the editor so the polyline follows the crosshair.
-                    if (isDragging && selectedHandle.HasValue)
-                    {
-                        if (selectedHandle.Value.GridId == waypoints[i].GridId &&
-                            selectedHandle.Value.Number == waypoints[i].Number)
-                            a = selectedHandle.Value.ScenePos;
-                        if (selectedHandle.Value.GridId == waypoints[i + 1].GridId &&
-                            selectedHandle.Value.Number == waypoints[i + 1].Number)
-                            b = selectedHandle.Value.ScenePos;
-                    }
-                    lines.Add((a, b, baseColor));
+                    var a = Live(waypoints[i]);
+                    var b = Live(waypoints[i + 1]);
+                    if (inOrder) AddNpcPath(lines, ToDb(a), ToDb(b), baseColor, Vector3.Zero, true);
+                    else lines.Add((a, b, faint));
                 }
+                if (gridType == GridHealth.GridHealthAnalyzer.Circular && waypoints.Count > 2)
+                    AddNpcPath(lines, ToDb(Live(waypoints[waypoints.Count - 1])), ToDb(Live(waypoints[0])), baseColor, Vector3.Zero, true);
+
+                if (inOrder) SetPathNote();
+                else if (waypoints.Count > 1)
+                    PathNote = gridType.HasValue
+                        ? "The NPCs pick their next waypoint at random. The faint lines only show the order in the database."
+                        : "The grid table has no row for this grid, so its NPCs don't walk it.";
 
                 // Waypoint markers were getting lost on bright surfaces (cshome marble
                 // floor, freporte cobblestone). Two changes: (1) bumped arm length so

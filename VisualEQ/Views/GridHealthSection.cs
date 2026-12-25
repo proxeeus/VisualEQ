@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using ImGuiNET;
 using VisualEQ.Database.Repositories;
@@ -173,7 +174,8 @@ namespace VisualEQ.Views
         {
             var why = new List<string>();
             if (p.Strays) why.Add($"strays {p.Drift:F1}");
-            if (p.NeedsLook && p.Blocked.Count > 0) why.Add($"{p.Blocked.Count} maybe through a wall");
+            if (p.FewLaps) why.Add("other order");
+            if (p.NeedsLook && p.Blocked.Count > 0) why.Add($"{p.Blocked.Count} walls?");
             var text = $"{p.GridId}: {p.Before.Count} -> {p.After.Count}" + (why.Count > 0 ? "  " + string.Join(", ", why) : "");
             ImGui.PushStyleColor(ColorTarget.Text, color);
             var clicked = ImGui.Selectable($"{text}###{_id}ghz{p.GridId}", _selected == p.GridId);
@@ -239,12 +241,15 @@ namespace VisualEQ.Views
             Wrapped($"It stays within {_plan.Drift:F1} units of every old waypoint." +
                     (_plan.Strays ? " That is a lot: check it against the old route." : ""),
                 _plan.Strays ? Kinds[1].Color : (Vector4?)null);
+            if (_plan.FewLaps)
+                Wrapped("The old route goes only once or twice through most places, so the NPC will visit them in another order: " +
+                        "compare the two routes.", Kinds[1].Color);
             var stops = _plan.After.Count(w => w.Pause > 0);
             if (stops > 0 || _plan.PausesDropped > 0)
                 Wrapped($"Waypoints with a pause: {stops}." + (_plan.PausesDropped > 0
                     ? $" {_plan.PausesDropped} place(s) lose a pause that the NPC mostly skipped." : ""));
             if (_plan.Blocked.Count > 0)
-                Wrapped($"{_plan.Blocked.Count} stretch(es), in red, may run through a wall. The server leads the NPC around it, " +
+                Wrapped($"{_plan.Blocked.Count} stretch(es), in orange, have a wall in the straight line. The server leads the NPC around it, " +
                         "maybe along another way than before.", Kinds[1].Color);
             Wrapped("Green: new route. Blue: pauses. Faint yellow: old route.");
         }
@@ -286,6 +291,9 @@ namespace VisualEQ.Views
             else if (g.Status == GridStatus.Thinnable)
                 Wrapped($"{g.Saved} of {g.Waypoints} waypoints are on a straight line between their neighbours " +
                         $"(within {GridHealthAnalyzer.ThinTolerance:F1} units).");
+
+            if (_controller.SelectedGridId == g.Id && _controller.PathNote != null)
+                Wrapped(_controller.PathNote, _controller.PathNoteIsBad ? Kinds[0].Color : (Vector4?)null);
 
             if (g.Status == GridStatus.Recording || g.Status == GridStatus.Thinnable) RenderCleaning(g);
         }
@@ -338,6 +346,7 @@ namespace VisualEQ.Views
             var folder = _controller.Settings.QuestsPath;
             var db = _controller.DbFactory;
             var grids = Snapshot();
+            var walls = Collider != null ? new WallCheck(Collider) : null;
             _running = Task.Run(() =>
             {
                 var scripts = QuestScripts.Load(folder, zone);
@@ -345,7 +354,7 @@ namespace VisualEQ.Views
                 var names = db == null || ids.Count == 0
                     ? new Dictionary<int, string>()
                     : new SpawnRepository(db).GetNpcTypesBatchAsync(ids).GetAwaiter().GetResult().ToDictionary(n => n.Id, n => n.Name);
-                return GridHealthAnalyzer.Analyze(zone, grids, scripts, names);
+                return GridHealthAnalyzer.Analyze(zone, grids, scripts, names, walls != null ? walls.IsClear : (Func<Vector3, Vector3, bool>)null);
             });
         }
 
@@ -355,6 +364,7 @@ namespace VisualEQ.Views
             var h = new HashCode();
             h.Add(_controller.CurrentZoneName);
             h.Add(_controller.Settings.QuestsPath);
+            h.Add(RuntimeHelpers.GetHashCode(Collider));     // the zone's walls can come in later
             foreach (var z in _controller.ZoneGrids)
             {
                 h.Add(z.Grid.Id);

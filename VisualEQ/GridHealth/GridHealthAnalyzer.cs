@@ -48,6 +48,7 @@ namespace VisualEQ.GridHealth
         public int After;                 // waypoints left after the clean-up its status calls for
         public GridRoute Route;           // set for recordings, locked ones too
         public bool Recording;            // also true for a locked or broken recording
+        public bool FewLaps;              // a recording too short to repeat its whole route, rebuilt because it saves a lot
         public List<int> SpawnIds;
         public List<string> NpcNames;
         public List<string> Notes = new List<string>();     // why it's broken or locked, who else uses it
@@ -71,6 +72,9 @@ namespace VisualEQ.GridHealth
         public const float MaxDrift = 5f;    // a cleaned route that strays farther needs a look
         const int MinRecording = 60;    // shorter grids are never called a recording
         const int MinThinSaving = 3;    // don't nag about one or two waypoints
+        // A long walk is rebuilt even with too few laps if that leaves at most this share of what
+        // thinning would.
+        const float RebuildShare = 0.75f;
 
         // Names as in the server's enum (zone/common.h). grid.type indexes this.
         public static readonly string[] TypeNames =
@@ -87,9 +91,15 @@ namespace VisualEQ.GridHealth
         public static string TypeName(int? type) =>
             type == null ? "none" : type >= 0 && type < TypeNames.Length ? TypeNames[type.Value] : "unknown";
 
-        // npcNames resolves the ids of NPCs that scripts spawn onto a grid.
+        // The others pick their next waypoint at random.
+        public static bool WalksInOrder(int type) =>
+            type == Circular || type == Patrol || type == OneWayRepop || type == OneWayDepop;
+
+        // npcNames resolves the ids of NPCs that scripts spawn onto a grid. `clear` tells whether the
+        // straight line between two places is free of walls; without it, waypoints that lead around a
+        // wall can be counted as superfluous.
         public static GridHealthReport Analyze(string zone, List<GridInput> grids, QuestScripts scripts,
-            IReadOnlyDictionary<int, string> npcNames)
+            IReadOnlyDictionary<int, string> npcNames, Func<Vector3, Vector3, bool> clear = null)
         {
             var report = new GridHealthReport
             {
@@ -101,7 +111,7 @@ namespace VisualEQ.GridHealth
             foreach (var id in ScriptGrids(scripts).Where(id => !known.ContainsKey(id)).Distinct())
                 known[id] = new GridInput { Id = id };
 
-            report.Grids = known.Values.AsParallel().Select(g => Examine(g, scripts, npcNames))
+            report.Grids = known.Values.AsParallel().Select(g => Examine(g, scripts, npcNames, clear))
                 .OrderBy(r => r.Status)
                 .ThenByDescending(r => r.Saved)
                 .ThenBy(r => r.Id)
@@ -118,7 +128,8 @@ namespace VisualEQ.GridHealth
         static IEnumerable<int> ScriptGrids(QuestScripts scripts) =>
             scripts.Zone.SelectMany(s => s.Starts.Select(x => x.Grid).Concat(s.Spawns.Select(x => x.Grid)));
 
-        static GridReport Examine(GridInput grid, QuestScripts scripts, IReadOnlyDictionary<int, string> npcNames)
+        static GridReport Examine(GridInput grid, QuestScripts scripts, IReadOnlyDictionary<int, string> npcNames,
+            Func<Vector3, Vector3, bool> clear)
         {
             var points = grid.Points.Select(p => p.Position).ToList();
             var keep = new HashSet<int>(Enumerable.Range(0, points.Count).Where(i => grid.Points[i].Keep));
@@ -133,7 +144,7 @@ namespace VisualEQ.GridHealth
             };
 
             var locked = FindLocks(grid, scripts, npcNames, r, out var usedByScript);
-            MeasureRoute(points, keep, grid.Type, r);
+            MeasureRoute(points, keep, grid.Type, r, locked ? null : clear);
 
             if (FindBreakage(grid, usedByScript, r)) r.Status = GridStatus.Broken;
             else if (locked)                         r.Status = GridStatus.Locked;
@@ -148,25 +159,52 @@ namespace VisualEQ.GridHealth
 
         // Only the types that visit waypoints in order have a route. For the random ones every
         // waypoint is a destination, so none is superfluous.
-        static void MeasureRoute(List<Vector3> points, HashSet<int> keep, int? type, GridReport r)
+        static void MeasureRoute(List<Vector3> points, HashSet<int> keep, int? type, GridReport r,
+            Func<Vector3, Vector3, bool> clear)
         {
             if (points.Count < 3) return;
             // Without a row the type is unknown; nearly all recordings are patrols.
             var t = type ?? Patrol;
-            if (t != Circular && t != Patrol && t != OneWayRepop && t != OneWayDepop) return;
+            if (!WalksInOrder(t)) return;
 
             r.After = GridRoute.Thin(points, keep, ThinTolerance).Count;
 
-            if (points.Count < MinRecording || (t != Circular && t != Patrol)) return;
-            var route = GridRoute.Recover(points, keep, t == Circular);
-            // A tour has to come back out of every branch, so it's held to a lower bar.
-            var laps = route.Shape == RouteShape.Branching ? 2 : 3;
-            if (points.Count < laps * route.Tour.Count) return;
-            r.Recording = true;
+            GridRoute route = null;
+            var fewLaps = false;
+            if (points.Count >= MinRecording && (t == Circular || t == Patrol))
+            {
+                route = GridRoute.Recover(points, keep, t == Circular);
+                // A tour has to come back out of every branch, so it's held to a lower bar.
+                var laps = route.Shape == RouteShape.Branching ? 2 : 3;
+                fewLaps = points.Count < laps * route.Tour.Count;
+            }
+
+            if (route != null && !fewLaps)
+            {
+                r.Recording = true;
+                r.Route = route;
+                // The cleaner's own count can differ a little: it also looks at pauses and walls.
+                r.After = CountOf(route, null);
+                return;
+            }
+
+            // Looking for walls is slow, so only where it can make a difference.
+            if (clear == null) return;
+            if (r.Saved >= MinThinSaving) r.After = GridRoute.Thin(points, keep, ThinTolerance, clear).Count;
+            if (route == null || CountOf(route, null) > r.After * RebuildShare) return;
+
+            // Here the count decides, so it has to be the cleaner's: a route that keeps clear of walls
+            // needs more waypoints, and a cleaned grid would be offered again and again.
+            route = GridCleaner.BestRoute(points, keep, t == Circular, clear, out _);
+            var rebuilt = CountOf(route, clear);
+            if (rebuilt > r.After * RebuildShare) return;
+            r.Recording = r.FewLaps = true;
             r.Route = route;
-            // The cleaner's own count can differ a little: it also looks at pauses and walls.
-            r.After = GridRoute.Thin(route.Tour.Select(p => route.Places[p]).ToList(), new int[0], ThinTolerance).Count;
+            r.After = rebuilt;
         }
+
+        static int CountOf(GridRoute route, Func<Vector3, Vector3, bool> clear) =>
+            GridRoute.Thin(route.Tour.Select(p => route.Places[p]).ToList(), new int[0], ThinTolerance, clear).Count;
 
         static bool FindBreakage(GridInput grid, bool usedByScript, GridReport r)
         {
