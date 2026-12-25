@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Dapper;
 using VisualEQ.Database.Configuration;
@@ -22,6 +23,8 @@ namespace VisualEQ.EditSystem
             public int GridEntryInsertsWritten;
             public int GridEntryDeletesWritten;
             public int GridMetaRowsWritten;
+            public int GridRewritesWritten;       // grids whose waypoints were all replaced
+            public string UndoFile;               // SQL that puts those grids back
             public int ZonePointRowsWritten;      // UPDATEs on existing rows
             public int ZonePointInsertsWritten;
             public int ZonePointDeletesWritten;
@@ -88,10 +91,18 @@ namespace VisualEQ.EditSystem
                             return new Result { Success = false, Error = $"Zone '{zoneName}' not found in DB (needed to write grid/grid_entries)." };
                     }
 
+                    // The grid tables ignore transactions, so their old rows are saved first.
+                    var rewrites = buffer.GridRewrites.Values.ToList();
+                    var undo = rewrites.Count == 0 ? null
+                        : await GridRewriteCommitter.PrepareAsync(connection, zoneName, rewrites);
+
                     using (var tx = connection.BeginTransaction())
                     {
                         try
                         {
+                            // Before the per-waypoint changes: those refer to the new waypoints.
+                            var gridRewrites = await GridRewriteCommitter.WriteAsync(connection, tx, rewrites);
+
                             // DELETE spawn2 rows first — matches the "delete before update"
                             // convention used by grid_entries / trilogy_zone_points, so a
                             // hypothetical "delete id 42, then move id 42" in the same buffer
@@ -702,6 +713,8 @@ namespace VisualEQ.EditSystem
                                 GridEntryInsertsWritten  = gridEntryInserts,
                                 GridEntryDeletesWritten  = gridEntryDeletes,
                                 GridMetaRowsWritten      = gridMetaRows,
+                                GridRewritesWritten      = gridRewrites,
+                                UndoFile                 = undo?.File,
                                 ZonePointRowsWritten     = zonePointRows,
                                 ZonePointInsertsWritten  = zonePointInserts,
                                 ZonePointDeletesWritten  = zonePointDeletes,
@@ -727,7 +740,20 @@ namespace VisualEQ.EditSystem
                         {
                             try { tx.Rollback(); }
                             catch (Exception rbEx) { Console.WriteLine($"[EditCommitter] Rollback failed: {rbEx.Message}"); }
-                            return new Result { Success = false, Error = ex.Message };
+                            if (undo == null) return new Result { Success = false, Error = ex.Message };
+                            try
+                            {
+                                await GridRewriteCommitter.RestoreAsync(connection, undo);
+                                return new Result { Success = false, Error = $"{ex.Message} The cleaned grids were put back as they were." };
+                            }
+                            catch (Exception undoEx)
+                            {
+                                return new Result
+                                {
+                                    Success = false,
+                                    Error = $"{ex.Message} Putting the cleaned grids back failed too ({undoEx.Message}). Their old waypoints are in {undo.File}",
+                                };
+                            }
                         }
                     }
                 }

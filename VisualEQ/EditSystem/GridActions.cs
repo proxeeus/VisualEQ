@@ -422,6 +422,8 @@ namespace VisualEQ.EditSystem
             {
                 sp.Record.Waypoints.RemoveAll(w => w.GridId == GridId && w.Number == Number);
             }
+            foreach (var zg in controller.ZoneGrids)
+                zg.Waypoints.RemoveAll(w => w.GridId == GridId && w.Number == Number);
 
             var buffer = controller.PendingBuffer;
             var key = EditBuffer.GridEntryKey(GridId, Number);
@@ -466,6 +468,21 @@ namespace VisualEQ.EditSystem
                 {
                     if (sp.Record.Spawn.PathGrid != GridId) continue;
                     sp.Record.Waypoints.Add(new GridEntry
+                    {
+                        GridId      = GridId,
+                        Number      = Number,
+                        X           = X,
+                        Y           = Y,
+                        Z           = Z,
+                        Heading     = Heading,
+                        Pause       = Pause,
+                        Centerpoint = Centerpoint,
+                    });
+                }
+                foreach (var zg in controller.ZoneGrids)
+                {
+                    if (zg.Grid == null || zg.Grid.Id != GridId) continue;
+                    zg.Waypoints.Add(new GridEntry
                     {
                         GridId      = GridId,
                         Number      = Number,

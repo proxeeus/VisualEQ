@@ -468,6 +468,10 @@ namespace VisualEQ
         {
             if (buffer == null || buffer.IsEmpty) return;
 
+            // Replaced grids first: everything else about grids refers to the new waypoints.
+            foreach (var r in buffer.GridRewrites.Values)
+                GridRewriteAction.SetInScene(this, r.GridId, r.ZoneId, r.Current, r.CurrentType);
+
             foreach (var kv in buffer.Spawns)
             {
                 var sp = SpawnManager.SpawnPoints.FirstOrDefault(p => p.Record.Spawn.Id == kv.Key);
@@ -919,6 +923,10 @@ namespace VisualEQ
                     });
                 }
             }
+
+            // Replaced grids last, because the loops above work on the new waypoints.
+            foreach (var r in PendingBuffer.GridRewrites.Values)
+                GridRewriteAction.SetInScene(this, r.GridId, r.ZoneId, r.Original, r.OriginalType);
 
             // Restore on-scene AniModelInstance for any NPC that had visual edits — the
             // per-field revert loops above only touch the buffer + spawn records; the
@@ -3003,6 +3011,46 @@ namespace VisualEQ
             }
         }
 
+        // Grid Health's proposal for the selected grid: drawn over a dimmed line of the current route.
+        // The panel hands it over again every frame it is on screen, so it disappears with the panel.
+        GridHealth.GridCleaning _gridPreview;
+        float _gridPreviewAt;
+
+        public void ShowGridPreview(GridHealth.GridCleaning cleaning)
+        {
+            _gridPreview = cleaning;
+            _gridPreviewAt = FrameTime;
+        }
+
+        // The waypoints can't be grabbed while the preview is up: the old and new ones would be hard
+        // to tell apart, and a recording alone can use up the line budget.
+        bool DrawGridPreview(List<(Vector3 A, Vector3 B, Vector4 Color)> lines)
+        {
+            var c = _gridPreview;
+            if (c == null || c.GridId != SelectedGridId || FrameTime - _gridPreviewAt > 0.25f) return false;
+
+            Vector3 At(Database.Models.GridEntry g) => new Vector3(g.Y, g.X, g.Z);
+            var lift = new Vector3(0, 0, 1.5f);
+            var free = new Vector4(0.3f, 1f, 0.4f, 1f);
+            var blocked = new Vector4(1f, 0.25f, 0.2f, 1f);
+            var pause = new Vector4(0.4f, 0.8f, 1f, 1f);
+            var old = new Vector4(1f, 0.85f, 0.2f, 0.35f);
+
+            foreach (var leg in c.Legs())
+                lines.Add((At(c.After[leg.From]) + lift, At(c.After[leg.To]) + lift, c.Blocked.Contains(leg) ? blocked : free));
+            foreach (var w in c.After)
+            {
+                var p = At(w) + lift;
+                var color = w.Pause > 0 ? pause : free;
+                lines.Add((p - new Vector3(3, 0, 0), p + new Vector3(3, 0, 0), color));
+                lines.Add((p - new Vector3(0, 3, 0), p + new Vector3(0, 3, 0), color));
+                lines.Add((p, p + new Vector3(0, 0, 12), color));
+            }
+            for (var i = 0; i + 1 < c.Before.Count; i++)
+                lines.Add((At(c.Before[i]), At(c.Before[i + 1]), old));
+            return true;
+        }
+
         // Builds path grid line list for the current grid source. Priority: sidebar-picked
         // grid (SelectedGridId, from the Grid List section, may be orphan → magenta) →
         // selected spawn's grid (amber) → empty. Also pushes the current waypoint set into
@@ -3012,6 +3060,13 @@ namespace VisualEQ
         {
             var lines = new List<(Vector3 A, Vector3 B, Vector4 Color)>();
             var candidates = new List<Engine.WaypointEditor.Handle>();
+
+            if (Settings.ShowPathGrids && DrawGridPreview(lines))
+            {
+                Engine.WaypointEditor.SetCandidates(candidates);
+                Engine.SetPathGridLines(lines);
+                return;
+            }
 
             List<Database.Models.GridEntry> sourceWaypoints = null;
             var baseColor = new Vector4(1f, 0.85f, 0.2f, 1f); // amber (attached)

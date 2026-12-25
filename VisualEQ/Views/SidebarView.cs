@@ -222,6 +222,7 @@ namespace VisualEQ.Views
         private int _commitGridDeleteCountSnapshot;
         private int _commitGridMetaCountSnapshot;
         private int _commitGridWholeInsertsSnapshot;
+        private int _commitGridRewritesSnapshot;
         private int _commitNpcCountSnapshot;
         private int _commitNpcFactionEntryCountSnapshot;
         private int _commitLootTableEntryCountSnapshot;
@@ -741,6 +742,7 @@ namespace VisualEQ.Views
             _commitGridDeleteCountSnapshot  = buffer.GridEntryDeletes.Count;
             _commitGridMetaCountSnapshot    = buffer.Grids.Count;
             _commitGridWholeInsertsSnapshot = buffer.GridInserts.Count;
+            _commitGridRewritesSnapshot     = buffer.GridRewrites.Count;
             _commitNpcCountSnapshot         = buffer.Npcs.Count;
             _commitNpcFactionEntryCountSnapshot = buffer.NpcFactionEntries.Count;
             _commitLootTableEntryCountSnapshot  = buffer.LootTableEntries.Count;
@@ -802,7 +804,8 @@ namespace VisualEQ.Views
             }
 
             const float dlgW = 460f;
-            var dlgH = _commitPhase == CommitPhase.Result ? 210f : 180f;
+            var dlgH = (_commitPhase == CommitPhase.Result ? 210f : 180f) +
+                       (_commitGridRewritesSnapshot == 0 ? 0f : _commitPhase == CommitPhase.Result ? 110f : 20f);
             var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
 
             ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
@@ -844,6 +847,8 @@ namespace VisualEQ.Views
                 ImGui.Text($"  {_commitGridMetaCountSnapshot} grid metadata edit(s)");
             if (_commitGridWholeInsertsSnapshot > 0)
                 ImGui.Text($"  {_commitGridWholeInsertsSnapshot} new grid(s)");
+            if (_commitGridRewritesSnapshot > 0)
+                ImGui.Text($"  {_commitGridRewritesSnapshot} cleaned grid(s)");
             if (_commitNpcCountSnapshot > 0)
                 ImGui.Text($"  {_commitNpcCountSnapshot} NPC edit(s)");
             if (_commitNpcFactionEntryCountSnapshot > 0)
@@ -858,7 +863,10 @@ namespace VisualEQ.Views
                 ImGui.Text($"  {_commitNpcFactionRowCountSnapshot} faction-set header op(s)");
             ImGui.Separator();
             ImGui.Text($"Target: {db.Server}/{db.Database}");
-            ImGui.Text("Runs as a single transaction — all-or-nothing.");
+            if (_commitGridRewritesSnapshot > 0)
+                ImGui.Text("The old waypoints are saved to an undo file first.");
+            else
+                ImGui.Text("Runs as a single transaction — all-or-nothing.");
             ImGui.Separator();
 
             var sz = new Vector2(140, 28);
@@ -908,6 +916,11 @@ namespace VisualEQ.Views
                     ImGui.Text($"  {r.GridMetaRowsWritten} grid row(s) updated");
                 if (r.GridInsertsWritten > 0)
                     ImGui.Text($"  {r.GridInsertsWritten} grid row(s) inserted");
+                if (r.GridRewritesWritten > 0)
+                {
+                    ImGui.Text($"  {r.GridRewritesWritten} grid(s) cleaned. '#repop' the zone to see it in game.");
+                    ImGui.TextWrapped($"  Undo file: {r.UndoFile}");
+                }
                 ImGui.Text($"  {r.ZonePointRowsWritten} trilogy_zone_points row(s) updated");
                 if (r.ZonePointInsertsWritten > 0)
                     ImGui.Text($"  {r.ZonePointInsertsWritten} trilogy_zone_points row(s) inserted");
@@ -956,7 +969,7 @@ namespace VisualEQ.Views
             {
                 ImGui.Text("Commit failed.", new Vector4(0.95f, 0.35f, 0.25f, 1f));
                 ImGui.Separator();
-                ImGui.Text(r?.Error ?? "Unknown error.");
+                ImGui.TextWrapped(r?.Error ?? "Unknown error.");
                 ImGui.Separator();
                 ImGui.Text("Pending changes are preserved — try again after resolving.");
             }
@@ -2810,7 +2823,11 @@ namespace VisualEQ.Views
                 .OrderByDescending(g => g.DeletedAt)
                 .Take(maxItems)
                 .ToList();
-            var hidden = total
+            var recentRewrites = buffer.GridRewrites.Values
+                .OrderByDescending(g => g.LastModifiedAt)
+                .Take(maxItems)
+                .ToList();
+            var hidden = total - recentRewrites.Count
                 - recentSpawns.Count - recentSpawnDeletes.Count - recentSpawnInserts.Count - recentGrids.Count
                 - recentGridMeta.Count - recentInserts.Count - recentDeletes.Count;
 
@@ -2862,6 +2879,13 @@ namespace VisualEQ.Views
                     RenderPendingGridDeleteRow(ctrl, del);
             }
 
+            if (recentRewrites.Count > 0)
+            {
+                ImGui.Text($"Cleaned grids ({buffer.GridRewrites.Count}):");
+                foreach (var rewrite in recentRewrites)
+                    RenderPendingGridRewriteRow(ctrl, rewrite);
+            }
+
             if (recentGridMeta.Count > 0)
             {
                 ImGui.Text($"Grid metadata ({buffer.Grids.Count}):");
@@ -2873,6 +2897,17 @@ namespace VisualEQ.Views
 
             if (hidden > 0)
                 ImGui.Text($"... and {hidden} more item(s) not shown.");
+        }
+
+        void RenderPendingGridRewriteRow(Controller ctrl, VisualEQ.EditSystem.GridRewrite rewrite)
+        {
+            ImGui.Text($"Grid {rewrite.GridId}: {rewrite.Original.Count} -> {rewrite.Current.Count} waypoints");
+            ImGui.SameLine();
+            if (ctrl.PendingBuffer.HasWaypointEdits(rewrite.GridId))
+                ImGui.Text("(revert its later edits first)");
+            else if (ImGui.Button($"Revert###{Id}pcRevGw{rewrite.GridId}", new Vector2(70, 22)))
+                ctrl.RecordAction(new VisualEQ.EditSystem.GridRewriteAction(rewrite.GridId, rewrite.ZoneId,
+                    rewrite.Current, rewrite.CurrentType, rewrite.Original, rewrite.OriginalType));
         }
 
         void RenderPendingGridInsertRow(Controller ctrl, VisualEQ.EditSystem.GridEntryInsert ins)

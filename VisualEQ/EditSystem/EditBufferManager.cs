@@ -36,7 +36,7 @@ namespace VisualEQ.EditSystem
                 var json = File.ReadAllText(path);
                 var buffer = JsonSerializer.Deserialize<EditBuffer>(json, JsonOptions);
                 if (buffer == null) return null;
-                if (buffer.SchemaVersion > 14)
+                if (buffer.SchemaVersion > EditBuffer.CurrentSchemaVersion)
                 {
                     Console.WriteLine($"[EditBufferManager] Buffer for '{zone}' has newer schema version {buffer.SchemaVersion}; ignoring.");
                     return null;
@@ -60,7 +60,10 @@ namespace VisualEQ.EditSystem
                 // v13 → v14: adds SpawnEntries (per-row spawnentry ops on existing
                 //          spawngroups). Pending-insert spawngroups keep routing through
                 //          SpawnInsert.Entries.
-                if (buffer.SchemaVersion < 14) buffer.SchemaVersion = 14;
+                // v14 → v15: SpawnEdit gains Original/CurrentPathGrid.
+                // v15 → v16: adds GridRewrites.
+                buffer.SchemaVersion = EditBuffer.CurrentSchemaVersion;
+                if (buffer.GridRewrites == null) buffer.GridRewrites = new System.Collections.Generic.Dictionary<int, GridRewrite>();
                 if (buffer.ZonePoints == null) buffer.ZonePoints = new System.Collections.Generic.Dictionary<int, ZonePointEdit>();
                 if (buffer.ZonePointInserts == null) buffer.ZonePointInserts = new System.Collections.Generic.Dictionary<int, ZonePointInsert>();
                 if (buffer.ZonePointDeletes == null) buffer.ZonePointDeletes = new System.Collections.Generic.HashSet<int>();

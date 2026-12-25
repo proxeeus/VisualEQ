@@ -53,8 +53,6 @@ namespace VisualEQ.GridHealth
         public List<string> Notes = new List<string>();     // why it's broken or locked, who else uses it
 
         public int Saved => Waypoints - After;
-        // The recovered route strays too far to trust without looking.
-        public bool CheckByHand => Recording && Route.Drift > GridHealthAnalyzer.MaxDrift;
     }
 
     public sealed class GridHealthReport
@@ -70,7 +68,7 @@ namespace VisualEQ.GridHealth
     public static class GridHealthAnalyzer
     {
         public const float ThinTolerance = 1.5f;
-        public const float MaxDrift = 5f;
+        public const float MaxDrift = 5f;    // a cleaned route that strays farther needs a look
         const int MinRecording = 60;    // shorter grids are never called a recording
         const int MinThinSaving = 3;    // don't nag about one or two waypoints
 
@@ -80,7 +78,8 @@ namespace VisualEQ.GridHealth
             "Circular", "Random (10 nearest)", "Random", "Patrol (there and back)", "One way, then respawn",
             "Random (5 nearest in sight)", "One way, then gone", "Center point", "Random center point", "Random along path",
         };
-        const int Circular = 0, Patrol = 3, OneWayRepop = 4, OneWayDepop = 6;
+        public const int Circular = 0, Patrol = 3;
+        const int OneWayRepop = 4, OneWayDepop = 6;
 
         // Boats the server itself turns and keeps in place at their stops (NPC::AI_DoMovement).
         static readonly HashSet<int> ServerBoats = new HashSet<int> { 96301, 68150, 68319, 68320, 68321 };
@@ -162,10 +161,11 @@ namespace VisualEQ.GridHealth
             var route = GridRoute.Recover(points, keep, t == Circular);
             // A tour has to come back out of every branch, so it's held to a lower bar.
             var laps = route.Shape == RouteShape.Branching ? 2 : 3;
-            if (points.Count < laps * route.TourLength) return;
+            if (points.Count < laps * route.Tour.Count) return;
             r.Recording = true;
             r.Route = route;
-            r.After = route.Places.Count;
+            // The cleaner's own count can differ a little: it also looks at pauses and walls.
+            r.After = GridRoute.Thin(route.Tour.Select(p => route.Places[p]).ToList(), new int[0], ThinTolerance).Count;
         }
 
         static bool FindBreakage(GridInput grid, bool usedByScript, GridReport r)

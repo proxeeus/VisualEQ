@@ -261,7 +261,7 @@ namespace VisualEQ.Views
             ImGui.Text($"Unsaved changes for zone '{_loadingZone}'");
             ImGui.Text("found from a previous session.");
             ImGui.Separator();
-            ImGui.Text($"  {b.Spawns.Count} pending spawn moves");
+            ImGui.Text($"  {b.TotalPending} pending change(s)");
             if (b.GridEntries.Count > 0)
                 ImGui.Text($"  {b.GridEntries.Count} pending grid edits");
             ImGui.Text($"  Last edit: {b.LastModifiedAt.ToLocalTime():yyyy-MM-dd HH:mm}");
