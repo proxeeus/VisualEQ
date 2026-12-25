@@ -81,6 +81,9 @@ namespace VisualEQ.LegacyFileReader
             return crc;
         }
 
+        // A chunk is a run of zlib blocks, each with its compressed and inflated length in front.
+        // The client (eqgfx_dx7.dll, FUN_10051e80) inflates each block in full and rejects damaged
+        // ones. We also require the exact declared length, so no part of a file is left at zero.
         byte[] DecompressChunk(uint offset, uint tsize)
         {
             Fp.Position = offset;
@@ -88,16 +91,40 @@ namespace VisualEQ.LegacyFileReader
             var off = 0;
             while (off < tsize)
             {
-                var dlen = Br.ReadUInt32();
-                var ilen = Br.ReadInt32();
-                var cpos = Fp.Position += 2;
-                using (var gzs = new DeflateStream(Fp, CompressionMode.Decompress, leaveOpen: true))
-                {
-                    gzs.Read(arr, off, ilen);
-                    off += ilen;
-                }
+                var bpos = Fp.Position;
+                InvalidDataException Bad(string why, Exception inner = null) => new InvalidDataException(
+                    $"Damaged data in '{Filename}': the block at offset {bpos} {why}.", inner);
 
-                Fp.Position = cpos + dlen - 2;
+                if (Fp.Length - bpos < 8)
+                    throw Bad("is cut off by the end of the archive");
+                var dlen = Br.ReadUInt32();
+                var ilen = Br.ReadUInt32();
+                if (dlen > Fp.Length - Fp.Position)
+                    throw Bad("is cut off by the end of the archive");
+                if (ilen == 0 || ilen > tsize - off)
+                    throw Bad($"declares {ilen} bytes where the file has {tsize - off} left");
+
+                var got = 0;
+                bool tooLong;
+                try
+                {
+                    using (var zs = new ZLibStream(new MemoryStream(Br.ReadBytes((int) dlen)), CompressionMode.Decompress))
+                    {
+                        // One Read can return less than asked for, so read until the block is full.
+                        int n;
+                        while (got < ilen && (n = zs.Read(arr, off + got, (int) ilen - got)) > 0)
+                            got += n;
+                        // Reading past the end also makes zlib verify the block's checksum.
+                        tooLong = got == ilen && zs.ReadByte() != -1;
+                    }
+                }
+                catch (InvalidDataException e)
+                {
+                    throw Bad("can't be inflated", e);
+                }
+                if (got != ilen || tooLong)
+                    throw Bad($"doesn't inflate to the {ilen} bytes it declares");
+                off += got;
             }
             return arr;
         }
