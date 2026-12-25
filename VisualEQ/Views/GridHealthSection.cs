@@ -5,6 +5,7 @@ using System.Numerics;
 using System.Threading.Tasks;
 using ImGuiNET;
 using VisualEQ.Database.Repositories;
+using VisualEQ.EditSystem;
 using VisualEQ.GridHealth;
 using VisualEQ.SpawnSystem;
 using static VisualEQ.Engine.Globals;
@@ -12,7 +13,8 @@ using static VisualEQ.Engine.Globals;
 namespace VisualEQ.Views
 {
     // "Grid Health" sidebar section: every path grid of the zone, worst first, with what is wrong
-    // with it and which quest scripts depend on it. Read-only: it never edits a grid.
+    // with it and which quest scripts depend on it. For a picked grid it also shows the cleaned
+    // route, which the user can stage; nothing reaches the database before the usual commit.
     //
     // The analysis runs on a background thread over a copy of the grids, only while the section is
     // open, and again when a grid, a spawn's grid or the zone changes.
@@ -42,6 +44,11 @@ namespace VisualEQ.Views
         int? _selected;
         int _fingerprint;           // of the state the last analysis started from
         float _nextCheck;
+
+        // The cleaned route of the picked grid, made from the report it was picked in.
+        Task<GridCleaning> _planning;
+        GridCleaning _plan;
+        GridReport _planFor;
 
         public GridHealthSection(Controller controller, string id, Action<SpawnPoint> flyToSpawn)
         {
@@ -75,10 +82,9 @@ namespace VisualEQ.Views
             {
                 var of = grids.Where(g => g.Status == kind.Status).ToList();
                 if (of.Count == 0) continue;
-                // A tour of a branching route passes some places twice, hence "places" for recordings.
                 var saved = of.Sum(g => g.Saved);
                 ImGui.Text($"  {of.Count} {kind.One}" + (saved > 0
-                        ? $": {of.Sum(g => g.Waypoints)} waypoints, {of.Sum(g => g.After)} {(kind.Status == GridStatus.Recording ? "places" : "needed")}"
+                        ? $": {of.Sum(g => g.Waypoints)} waypoints, {of.Sum(g => g.After)} needed"
                         : ""),
                     kind.Color);
             }
@@ -88,7 +94,7 @@ namespace VisualEQ.Views
             // Changes in VisualEQ are picked up by themselves; edited quest scripts are not.
             if (ImGui.Button($"Rescan###{_id}ghR", new Vector2(70, 22))) _fingerprint = 0;
 
-            ImGui.BeginChild($"###{_id}ghList", new Vector2(0, 260), true, WindowFlags.Default);
+            ImGui.BeginChild($"###{_id}ghList", new Vector2(0, 210), true, WindowFlags.Default);
             foreach (var g in grids)
             {
                 var kind = Kinds[(int)g.Status];
@@ -106,11 +112,65 @@ namespace VisualEQ.Views
             if (picked != null) RenderDetails(picked);
         }
 
+        void RenderCleaning(GridReport g)
+        {
+            if (_planFor != g)
+            {
+                _planFor = g;
+                _plan = null;
+                var waypoints = _controller.ZoneGrids.First(z => z.Grid.Id == g.Id).Waypoints.Select(GridCleaner.Copy).ToList();
+                var walls = new WallCheck(Collider);
+                _planning = Task.Run(() => GridCleaner.Plan(g, waypoints, walls.IsClear));
+            }
+            if (_planning != null && _planning.IsCompleted)
+            {
+                if (_planning.IsFaulted) Console.WriteLine($"[GridHealth] {_planning.Exception.GetBaseException()}");
+                else _plan = _planning.Result;
+                _planning = null;
+            }
+
+            ImGui.Separator();
+            if (_plan == null) { ImGui.Text(_planning != null ? "Working out the clean route..." : "Couldn't work out a clean route."); return; }
+            if (!_plan.Saves) { Wrapped("Nothing left to clean: the other waypoints lead around walls."); return; }
+
+            ImGui.Text($"Cleaned: {_plan.Before.Count} -> {_plan.After.Count} waypoints", Kinds[(int)GridStatus.Clean].Color);
+            _controller.ShowGridPreview(_plan);
+            RenderStageButton(g);
+            if (_plan.ToType != _plan.FromType) Wrapped($"Type becomes: {GridHealthAnalyzer.TypeName(_plan.ToType)}");
+            Wrapped($"It stays within {_plan.Drift:F1} units of every old waypoint." +
+                    (_plan.Drift > GridHealthAnalyzer.MaxDrift ? " That is a lot: check it against the old route." : ""),
+                _plan.Drift > GridHealthAnalyzer.MaxDrift ? Kinds[1].Color : (Vector4?)null);
+            var stops = _plan.After.Count(w => w.Pause > 0);
+            if (stops > 0 || _plan.PausesDropped > 0)
+                Wrapped($"Waypoints with a pause: {stops}." + (_plan.PausesDropped > 0
+                    ? $" {_plan.PausesDropped} place(s) lose a pause that the NPC mostly skipped." : ""));
+            if (_plan.Blocked.Count > 0)
+                Wrapped($"{_plan.Blocked.Count} stretch(es), in red, may run through a wall. The server leads the NPC around it, " +
+                        "maybe along another way than before.", Kinds[1].Color);
+            Wrapped("Green: new route. Blue: pauses. Faint yellow: old route.");
+        }
+
+        void RenderStageButton(GridReport g)
+        {
+            var buffer = _controller.PendingBuffer;
+            if (!_controller.EditModeEnabled) Wrapped("Turn on edit mode to stage it.");
+            else if (buffer == null) return;
+            else if (buffer.HasWaypointEdits(g.Id)) Wrapped("This grid has other pending edits. Commit or revert those first.");
+            // The report can be a moment behind the grid; never stage a route made from older waypoints.
+            else if (ImGui.Button($"Stage cleaned route###{_id}ghC", new Vector2(200, 26)) && Fingerprint() == _fingerprint)
+            {
+                var grid = _controller.ZoneGrids.First(z => z.Grid.Id == g.Id).Grid;
+                _controller.RecordAction(new GridRewriteAction(grid.Id, grid.ZoneId, _plan.Before, _plan.FromType, _plan.After, _plan.ToType));
+            }
+        }
+
         void RenderDetails(GridReport g)
         {
             var kind = Kinds[(int)g.Status];
             ImGui.Text($"Grid {g.Id}: {kind.One}", kind.Color);
             ImGui.Text($"Type: {GridHealthAnalyzer.TypeName(g.Type)}   Spawns: {g.SpawnIds.Count}");
+            if (_controller.PendingBuffer != null && _controller.PendingBuffer.GridRewrites.ContainsKey(g.Id))
+                Wrapped("Cleaned, not saved yet: see Pending Changes.", Kinds[(int)GridStatus.Clean].Color);
             if (g.NpcNames.Count > 0) Wrapped("NPCs: " + string.Join(", ", g.NpcNames.Take(6)) + (g.NpcNames.Count > 6 ? ", ..." : ""));
 
             foreach (var note in g.Notes) Wrapped("- " + note);
@@ -121,16 +181,14 @@ namespace VisualEQ.Views
                 var shape = r.Shape == RouteShape.Line ? "a line, walked there and back"
                     : r.Shape == RouteShape.Loop ? "a loop"
                     : r.Shape == RouteShape.Point ? "a single spot"
-                    : $"branching, with {r.Legs.Count} legs; a tour of every branch takes about {r.TourLength} waypoints";
+                    : $"branching, with {r.Legs.Count} stretches";
                 Wrapped($"Recorded walk: {g.Waypoints} waypoints over {r.Places.Count} places. Route: {shape}.");
-                Wrapped($"The route stays within {r.Drift:F1} units of every waypoint." +
-                        (g.CheckByHand ? " That is too far to trust: check this one by hand." : ""),
-                    g.CheckByHand ? Kinds[1].Color : (Vector4?)null);
-                Wrapped("Not checked for walls yet.");
             }
             else if (g.Status == GridStatus.Thinnable)
                 Wrapped($"{g.Saved} of {g.Waypoints} waypoints are on a straight line between their neighbours " +
                         $"(within {GridHealthAnalyzer.ThinTolerance:F1} units).");
+
+            if (g.Status == GridStatus.Recording || g.Status == GridStatus.Thinnable) RenderCleaning(g);
         }
 
         // Shows the grid in the world. A grid without a row can't be picked in the Grid List, so its

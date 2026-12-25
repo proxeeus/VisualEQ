@@ -119,7 +119,9 @@ namespace VisualEQ.Views
             ImGui.Text("- Picking a grid in the Grid List flies the camera to its");
             ImGui.Text("  first waypoint. Grids with no spawn draw in magenta.");
             ImGui.Text("- Grid Health lists the zone's grids worst first: broken,");
-            ImGui.Text("  recorded walks, and grids locked by a quest. Read-only.");
+            ImGui.Text("  recorded walks, and grids locked by a quest. Pick a recorded");
+            ImGui.Text("  or thinnable one to see its clean route and stage it.");
+            ImGui.Text("  Committing saves the old waypoints to an undo file first.");
             ImGui.Text("- Grid mode (sidebar toggle) turns LMB double-clicks into");
             ImGui.Text("  waypoint placements on the selected grid.");
             ImGui.Text("- NPC / FK pickers are floating windows — drag by the title");

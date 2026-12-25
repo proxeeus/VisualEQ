@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace VisualEQ.EditSystem
 {
@@ -64,7 +65,9 @@ namespace VisualEQ.EditSystem
         //         existing spawn. v14 buffers deserialize with both fields at 0;
         //         EditCommitter guards the UPDATE with "Current != Original" so
         //         a legacy buffer never wipes an unrelated spawn's pathgrid.
-        public int SchemaVersion { get; set; } = 15;
+        //   v16 — adds GridRewrites: all waypoints of a grid replaced at once (Grid Health).
+        public const int CurrentSchemaVersion = 16;
+        public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
         public Dictionary<int, SpawnEdit> Spawns { get; set; } = new Dictionary<int, SpawnEdit>();
 
@@ -107,6 +110,15 @@ namespace VisualEQ.EditSystem
         // id then replaces the temp id via post-commit ZoneGrids reload. The seed waypoint
         // for a new grid is a normal GridEntryInsert entry with GridId = temp id.
         public Dictionary<int, GridInsert> GridInserts { get; set; } = new Dictionary<int, GridInsert>();
+
+        // Grids whose waypoints were all replaced at once, by grid id. Committed before the
+        // per-waypoint changes above, which refer to the new waypoints.
+        public Dictionary<int, GridRewrite> GridRewrites { get; set; } = new Dictionary<int, GridRewrite>();
+
+        // Pending changes to single waypoints, or to the type, of a grid.
+        public bool HasWaypointEdits(int gridId) =>
+            GridEntries.Values.Any(e => e.GridId == gridId) || GridEntryInserts.Values.Any(e => e.GridId == gridId) ||
+            GridEntryDeletes.Values.Any(e => e.GridId == gridId) || Grids.Values.Any(e => e.Id == gridId);
 
         // Reserved for Phase 5.9+ (npc_types edits).
         public Dictionary<int, NpcEdit> Npcs { get; set; } = new Dictionary<int, NpcEdit>();
@@ -157,7 +169,7 @@ namespace VisualEQ.EditSystem
         public bool IsEmpty =>
             Spawns.Count == 0 && SpawnDeletes.Count == 0 && SpawnInserts.Count == 0 && GridEntries.Count == 0 &&
             ZonePoints.Count == 0 && ZonePointInserts.Count == 0 && ZonePointDeletes.Count == 0 &&
-            Grids.Count == 0 && GridInserts.Count == 0 &&
+            Grids.Count == 0 && GridInserts.Count == 0 && GridRewrites.Count == 0 &&
             GridEntryInserts.Count == 0 && GridEntryDeletes.Count == 0 &&
             Npcs.Count == 0 && NpcFactionEntries.Count == 0 &&
             LootTableEntries.Count == 0 && LootDropEntries.Count == 0 &&
@@ -166,7 +178,7 @@ namespace VisualEQ.EditSystem
         public int TotalPending =>
             Spawns.Count + SpawnDeletes.Count + SpawnInserts.Count + GridEntries.Count +
             ZonePoints.Count + ZonePointInserts.Count + ZonePointDeletes.Count +
-            Grids.Count + GridInserts.Count +
+            Grids.Count + GridInserts.Count + GridRewrites.Count +
             GridEntryInserts.Count + GridEntryDeletes.Count +
             Npcs.Count + NpcFactionEntries.Count +
             LootTableEntries.Count + LootDropEntries.Count +
@@ -310,6 +322,18 @@ namespace VisualEQ.EditSystem
         public int OriginalType2 { get; set; }
         public int CurrentType { get; set; }
         public int CurrentType2 { get; set; }
+        public DateTime LastModifiedAt { get; set; }
+    }
+
+    // All waypoints and the type of a grid, before and after. Original is what the database had.
+    public class GridRewrite
+    {
+        public int GridId { get; set; }
+        public int ZoneId { get; set; }
+        public int OriginalType { get; set; }
+        public int CurrentType { get; set; }
+        public List<VisualEQ.Database.Models.GridEntry> Original { get; set; }
+        public List<VisualEQ.Database.Models.GridEntry> Current { get; set; }
         public DateTime LastModifiedAt { get; set; }
     }
 
