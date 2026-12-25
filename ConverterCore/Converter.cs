@@ -233,9 +233,13 @@ namespace VisualEQ.ConverterCore
             if (fns.Count == 0) return null;
             var donors = DonorNames
                 .Where(x => !string.Equals(x, name, StringComparison.OrdinalIgnoreCase) && Exists($"{x}.s3d"))
-                .Select(x => new CharacterArchive(x, new[] { Filename($"{x}.s3d") }, Enumerable.Empty<CharacterArchive>))
+                .Select(x => new CharacterArchive(x, new[] { Filename($"{x}.s3d") }, Enumerable.Empty<CharacterArchive>, Enumerable.Empty<CharacterArchive>))
                 .ToList();
-            var archive = new CharacterArchive(name, fns.Select(Filename), () => donors);
+            var armor = ArmorNames
+                .Where(x => Exists($"{x}.s3d"))
+                .Select(x => new CharacterArchive(x, new[] { Filename($"{x}.s3d") }, Enumerable.Empty<CharacterArchive>, Enumerable.Empty<CharacterArchive>))
+                .ToList();
+            var archive = new CharacterArchive(name, fns.Select(Filename), () => donors, () => armor);
 
             var root = new OESRoot();
             foreach (var (wld, aname, actor) in archive.Actors())
@@ -255,6 +259,10 @@ namespace VisualEQ.ConverterCore
         // global3_chr has no models at all, only what was added to those shared skeletons later:
         // the sitting idle P07, for one.
         public static readonly string[] DonorNames = { "global_chr", "global3_chr" };
+
+        // The Velious armor of the player races, one file for each armor number. No models, only
+        // materials (DAMCH1901). The client loads them at startup (0x40940f).
+        public static readonly string[] ArmorNames = Enumerable.Range(17, 7).Select(i => $"global{i}_amr").ToArray();
 
         const string ActorSuffix = "_ACTORDEF";
 
@@ -276,7 +284,7 @@ namespace VisualEQ.ConverterCore
                     switch (elem.Value)
                     {
                         case Fragment11 f11:
-                            GenerateAnimatedMeshes(wld, textures, model, skin, f11.Reference.Value, archive.Donors, plan);
+                            GenerateAnimatedMeshes(wld, textures, model, skin, f11.Reference.Value, archive, plan);
                             break;
                         case Fragment2D f2d:
                             // Non-skeletal actor (BOAT, SHIP, EYE, ...). The Fragment14
@@ -425,8 +433,10 @@ namespace VisualEQ.ConverterCore
             return (0, actor.References.Length);
         }
 
-        static void GenerateAnimatedMeshes(Wld wld, ITextureStore textures, OESCharacter model, OESSkin skin, Fragment10 f10, IReadOnlyList<Wld> donors, AnimationPlan plan)
+        static void GenerateAnimatedMeshes(Wld wld, ITextureStore textures, OESCharacter model, OESSkin skin, Fragment10 f10, CharacterArchive archive, AnimationPlan plan)
         {
+            var donors = archive.Donors;
+
             // Meshes we'll process this call. Starts with `f10.Meshes` (skeleton's
             // primary meshes: base body + base head), then scans the WLD for
             // ORPHAN Fragment36s named `{race}HE##_DMSPRITEDEF` with ## > 00 —
@@ -466,6 +476,11 @@ namespace VisualEQ.ConverterCore
                 }
                 helmetSecondaries.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
                 meshesToProcess.AddRange(helmetSecondaries);
+
+                // The body in a robe (DAM01), which the client puts in place of the body (0x407e46).
+                var robe = $"{assetUpper}01_DMSPRITEDEF";
+                if (!alreadyIn.Contains(robe) && wld.HasFragment<Fragment36>(robe))
+                    meshesToProcess.Add((wld.GetFragment<Fragment36>(robe), robe));
             }
 
             // The model whose tracks stand in for the ones this model lacks. This is how the
@@ -648,9 +663,7 @@ namespace VisualEQ.ConverterCore
             // 2, 3, 4 (rendered one at a time based on npc.HelmTexture).
             //
             // We track group per meshesToProcess index; poly-groups within one
-            // Fragment36 all share the same helmet group. Extra suffixes we
-            // haven't classified explicitly (e.g. HUM01) get group 0 = always
-            // render — safest default until we understand what they are.
+            // Fragment36 all share the same helmet group.
             var f36HelmetGroup = new uint[meshesToProcess.Count];
             {
                 var assetName = model.Name.ToUpperInvariant();
@@ -661,7 +674,8 @@ namespace VisualEQ.ConverterCore
                     var stripped = fragName;
                     if (stripped.EndsWith("_DMSPRITEDEF")) stripped = stripped.Substring(0, stripped.Length - "_DMSPRITEDEF".Length);
                     stripped = stripped.ToUpperInvariant();
-                    if (stripped == assetName) { f36HelmetGroup[mi] = 0; continue; }
+                    if (stripped == assetName) { f36HelmetGroup[mi] = OESMeshGroups.Body; continue; }
+                    if (stripped == assetName + "01") { f36HelmetGroup[mi] = OESMeshGroups.Robe; continue; }
                     // {race}HE00 pattern → base head (group 1)
                     // {race}HE## for ## > 00 → helmet secondary (group nextSecondary)
                     if (stripped.Length == assetName.Length + 4 && stripped.StartsWith(assetName + "HE"))
@@ -669,14 +683,12 @@ namespace VisualEQ.ConverterCore
                         var suffix = stripped.Substring(assetName.Length + 2, 2);
                         if (int.TryParse(suffix, out var num))
                         {
-                            f36HelmetGroup[mi] = num == 0 ? 1u : nextSecondary++;
+                            f36HelmetGroup[mi] = num == 0 ? OESMeshGroups.Head : nextSecondary++;
                             continue;
                         }
                     }
-                    // Unrecognised suffix — treat as always-render (group 0). May
-                    // over-render meshes like HUM01 but keeps the model visually
-                    // intact; iterate if a specific NPC shows stacked geometry.
-                    f36HelmetGroup[mi] = 0;
+                    // Unrecognised suffix: always render, which keeps the model intact.
+                    f36HelmetGroup[mi] = OESMeshGroups.Always;
                 }
             }
 
@@ -689,21 +701,9 @@ namespace VisualEQ.ConverterCore
                 if (meshf == null) return; // Skip unresolved mesh — matches the null-guard in the animationBuffers loop above.
                 var omats = meshf.TextureListReference.Value.References.Select(matref =>
                 {
-                    var tfn = matref.Value.Reference.Value.Reference.Value.References[0].Value.Filenames[0];
-                    var tf = matref.Value.Flags;
-                    // Character materials: mask bits (2, 8, 16) route through the
-                    // Deferred masked shader (alpha-discard). We deliberately DO NOT
-                    // set `transparent` — the zone-path formula `(tf & (4|8))` would
-                    // flip skin materials with bit 3 (value 8) to
-                    // AlphaMask=True + Transparent=True, which routes them to
-                    // ForwardDiffuseMasked (intensity-as-alpha, no discard). That
-                    // ships NPCs as semi-transparent and tanks FPS due to forward
-                    // overdraw. Sail cloth (also bit 3) still renders correctly:
-                    // Deferred masked reads alpha from the BMP chroma-key PNG and
-                    // discards palette-index-0 pixels, which is what "transparent
-                    // sail" actually means for classic character models.
-                    var masked = (tf & (2 | 8 | 16)) != 0;
-                    return new OESMaterial(masked, false, false) { new OESTexture(textures.Add(wld.S3D, tfn)) };
+                    // Never `transparent`: that draws without leaving pixels out, so NPCs come out
+                    // half see-through, and slowly.
+                    return CharacterMaterial(wld, textures, MaterialName(matref.Name), matref.Value);
                 }).ToList();
                 var offset = 0U;
                 meshf.PolyTexs.ForEach(v =>
@@ -730,52 +730,66 @@ namespace VisualEQ.ConverterCore
             asets.ForEach(kv => model.Add(kv.Value));
             model.Add(new OESMeshGroups(meshGroups));
 
-            // LANTERN's `WldFileCharacters.FindMaterialVariants` +
-            // `MaterialList.AddVariant`: the mesh's TextureListReference (Fragment31)
-            // only lists the base outfit's Fragment30 materials (skin variant 00,
-            // subpart-tens digit 0). Higher-tier armor and face variants live as
-            // UNREFERENCED Fragment30s in the WLD with the SAME character+region
-            // prefix — the LoadCharacter PNG-swap needs them present in the OES to
-            // find them per npc.Texture / npc.Face.
+            // The mesh only names the materials of the base outfit. Armor, robes and faces are
+            // more materials with nearly the same name, which nothing refers to: the client looks
+            // them up by name when it dresses a spawn (0x406b0d), in every file it has loaded.
             //
-            //   variant > "00"  →  armor tier (npc.Texture)   e.g. BATCH0001 → BATCH0101
-            //   subpart-tens > 0 →  face variant (npc.Face)    e.g. HUMHE0001 → HUMHE0011
+            //   DAMCH0001 → DAMCH1901   armor number (npc.Texture)
+            //   CLK0401   → CLK0501     robe
+            //   HUMHE0001 → HUMHE0011   face (npc.Face)
             {
-                var baseCharRegions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var alreadyInSkin = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var mat in skin.Find<OESMaterial>())
-                {
-                    foreach (var tex in mat.Find<OESTexture>())
+                string Slot(string material) =>
+                    material.Length == 9 ? material.Substring(0, 5)
+                    : material.StartsWith("CLK", StringComparison.OrdinalIgnoreCase) ? "CLK"
+                    : null;
+
+                var known = new HashSet<string>(
+                    skin.Find<OESMaterial>().SelectMany(x => x.Find<OESMaterialName>()).Select(x => x.Name), StringComparer.OrdinalIgnoreCase);
+                var slots = new HashSet<string>(known.Select(Slot).Where(x => x != null), StringComparer.OrdinalIgnoreCase);
+                foreach (var file in new[] { wld }.Concat(archive.Donors).Concat(archive.Armor))
+                    foreach (var fragName in file.GetNames<Fragment30>())
                     {
-                        var fn = Path.GetFileNameWithoutExtension(tex.Filename);
-                        var dash = fn.IndexOf('-');
-                        if (dash > 0) fn = fn.Substring(0, dash);
-                        if (fn.Length != 9) continue;
-                        alreadyInSkin.Add(fn);
-                        baseCharRegions.Add(fn.Substring(0, 5)); // race(3) + region(2)
+                        var material = MaterialName(fragName);
+                        var slot = Slot(material);
+                        if (slot == null || !slots.Contains(slot) || known.Contains(material)) continue;
+                        var f30 = file.GetFragment<Fragment30>(fragName);
+                        if ((f30.Reference.Value?.Reference.Value?.References?.Length ?? 0) == 0) continue;
+                        known.Add(material);
+                        skin.Add(CharacterMaterial(file, textures, material, f30));
                     }
-                }
-
-                var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var fragName in wld.GetNames<Fragment30>())
-                {
-                    var matName = fragName;
-                    if (matName.EndsWith("_MDF")) matName = matName.Substring(0, matName.Length - 4);
-                    if (matName.Length != 9) continue;
-                    if (alreadyInSkin.Contains(matName)) continue;
-                    var charRegion = matName.Substring(0, 5);
-                    if (!baseCharRegions.Contains(charRegion)) continue;
-                    if (!added.Add(matName)) continue;
-
-                    var f30 = wld.GetFragment<Fragment30>(fragName);
-                    if (f30.Reference.Value?.Reference.Value?.References == null ||
-                        f30.Reference.Value.Reference.Value.References.Length == 0) continue;
-                    var tfn = f30.Reference.Value.Reference.Value.References[0].Value.Filenames[0];
-                    var tf = f30.Flags;
-                    var masked = (tf & (2 | 8 | 16)) != 0;
-                    skin.Add(new OESMaterial(masked, false, false) { new OESTexture(textures.Add(wld.S3D, tfn)) });
-                }
             }
+        }
+
+        static string MaterialName(string fragmentName) =>
+            fragmentName.EndsWith("_MDF", StringComparison.Ordinal) ? fragmentName.Substring(0, fragmentName.Length - 4) : fragmentName;
+
+        // Whether the first color of a picture is see-through, from the client's table of drawing
+        // methods (0x410d41, bit 0x80). Ordinary skin and armor is 0x14: solid, and there the first
+        // color is one like any other.
+        static bool HasHoles(uint method)
+        {
+            switch (method)
+            {
+                case 0x80000007:
+                case 0x80000008:
+                case 0x80000013:
+                case 0x80000016:
+                case 0x80000019:
+                    return true;
+                // The client blends these with what is behind them (fairy wings, ghosts). Characters
+                // are not blended here, so leaving out the background color comes closest.
+                case 0x8000000B:
+                case 0x80000017:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        static OESMaterial CharacterMaterial(Wld wld, ITextureStore textures, string name, Fragment30 material)
+        {
+            var filename = material.Reference.Value.Reference.Value.References[0].Value.Filenames[0];
+            return new OESMaterial(HasHoles(material.Flags), false, false) { new OESMaterialName(name), new OESTexture(textures.Add(wld.S3D, filename)) };
         }
 
         // Non-skeletal actors (BOAT, SHIP, EYE_OF_ZOMM, ...) — the Fragment14

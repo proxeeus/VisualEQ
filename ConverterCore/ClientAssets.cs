@@ -20,6 +20,7 @@ namespace VisualEQ.ConverterCore
         public readonly IReadOnlyList<string> Zones;
 
         readonly IReadOnlyDictionary<string, List<string>> ArchiveFiles;
+        readonly List<CharacterArchive> Armor = new List<CharacterArchive>();
         readonly Dictionary<string, CharacterArchive> Archives = new Dictionary<string, CharacterArchive>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<(string Archive, string Name, bool Seated), Lazy<OESCharacter>> Characters =
             new Dictionary<(string, string, bool), Lazy<OESCharacter>>();
@@ -36,6 +37,11 @@ namespace VisualEQ.ConverterCore
                 .Where(x => x.Name.EndsWith("_chr", StringComparison.OrdinalIgnoreCase))
                 .GroupBy(x => x.Name, x => x.Path, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+            foreach (var name in Converter.ArmorNames.Where(_ => exists))
+            {
+                var path = Path.Join(basePath, $"{name}.s3d");
+                if (File.Exists(path)) Armor.Add(new CharacterArchive(name, new[] { path }, None, None));
+            }
             Models = Task.Run(() => IndexModels());
         }
 
@@ -123,7 +129,9 @@ namespace VisualEQ.ConverterCore
         CharacterArchive OpenArchive(string name) =>
             new CharacterArchive(name, ArchiveFiles[name], () => Converter.DonorNames
                 .Where(x => ArchiveFiles.ContainsKey(x) && !string.Equals(x, name, StringComparison.OrdinalIgnoreCase))
-                .Select(GetArchive));
+                .Select(GetArchive), () => Armor);
+
+        static IEnumerable<CharacterArchive> None() => Enumerable.Empty<CharacterArchive>();
 
         const int AnimationScore = 1000;
 

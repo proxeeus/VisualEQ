@@ -104,6 +104,7 @@ namespace VisualEQ.Common
                 case "amsh": instance = new OESAnimatedMesh(tc, id); break;
                 case "abuf": instance = new OESAnimationBuffer(tc, id); break;
                 case "mgrp": instance = new OESMeshGroups(tc, id); break;
+                case "mnam": instance = new OESMaterialName(tc, id); break;
                 default: instance = new OESChunk(tc, id); break;
             }
             file.Add(instance);
@@ -159,6 +160,22 @@ namespace VisualEQ.Common
         }
 
         public override string ToString() => $"OESMaterial(AlphaMask={AlphaMask}, Transparent={Transparent}, Emissive={Emissive})";
+    }
+
+    // Child of a character's OESMaterial: the material's name in the client's files, without the
+    // _MDF. Armor and faces are swapped by this name; the picture can be called something else.
+    public class OESMaterialName : OESChunk
+    {
+        public string Name;
+
+        public OESMaterialName(string typeCode, uint id) : base(typeCode, id) { }
+
+        public OESMaterialName(string name) : base("mnam") => Name = name;
+
+        protected override void SerializeData(BinaryWriter bw) => bw.WriteUTF8String(Name);
+        protected override void DeserializeData(BinaryReader br) => Name = br.ReadUTF8String();
+
+        public override string ToString() => $"OESMaterialName(Name={Name})";
     }
 
     public class OESEffect : OESChunk
@@ -570,13 +587,17 @@ namespace VisualEQ.Common
     // Emitted by the converter to carry LANTERN's primary/secondary mesh
     // classification (SkeletonImporter.cs:125) — used at load time to filter
     // meshes by npc.HelmTexture:
-    //   Group 0 → always render (base body, non-head meshes)
+    //   Group 0 (Body) → the body, unless a robe replaces it
     //   Group 1 → render only when helmTexture == 0 (base head + hair)
     //   Group N ≥ 2 → render only when helmTexture == N - 1 (helmet variant)
+    //   Group Robe → the body in a robe
+    //   Group Always → any other mesh of the skeleton
     // Absent chunk → all meshes render (backward-compatible; old OES files
     // pre-date this metadata).
     public class OESMeshGroups : OESChunk
     {
+        public const uint Body = 0, Head = 1, Robe = 1000, Always = 1001;
+
         public uint[] Groups;
 
         public OESMeshGroups(string typeCode, uint id) : base(typeCode, id) { }
