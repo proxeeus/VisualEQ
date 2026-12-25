@@ -7,11 +7,13 @@ namespace VisualEQ.Engine
     {
         public readonly List<AnimatedMesh> Meshes = new List<AnimatedMesh>();
 
-        // Names of animation sets actually loaded into GL (populated by Loader.LoadCharacter).
-        // Callers pick a candidate name from this set before setting AniModelInstance.Animation.
-        public readonly HashSet<string> AvailableAnimations = new HashSet<string>();
+        // The animation this model was built with: its idle or its sitting one, "" for the bind
+        // pose of a model without animations.
+        public readonly string Animation;
 
-        // Bind-pose Z bounds of the always-render + base-head meshes (populated by
+        public AniModel(string animation) => Animation = animation;
+
+        // Z bounds, in the first frame of Animation, of the always-render + base-head meshes (populated by
         // Loader.LoadCharacter). SpawnManager uses these to (a) size the mesh so
         // `npc.Size` matches rendered world height and (b) shift Position.Z so the
         // mesh's lowest vertex sits at spawn.z rather than the mesh's authored

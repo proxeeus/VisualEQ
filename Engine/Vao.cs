@@ -54,7 +54,7 @@ namespace VisualEQ.Engine
             }
         }
 
-        void Attach<T>(Buffer<T> buffer, bool instanced, params (int Name, Type Type)[] attributes) where T : struct
+        void Attach<T>(Buffer<T> buffer, bool instanced, int start, params (int Name, Type Type)[] attributes) where T : struct
         {
             AttachedBuffers.Add(buffer);
             void Attach(VertexAttribPointerType glType, int size)
@@ -78,7 +78,7 @@ namespace VisualEQ.Engine
                     for (int i = 0, name = _name; i < attrSize; i += 4, ++name)
                     {
                         GL.EnableVertexAttribArray(name);
-                        GL.VertexAttribPointer(name, Math.Min(attrSize, 4), glType, false, stride * size, (offset + i) * size);
+                        GL.VertexAttribPointer(name, Math.Min(attrSize, 4), glType, false, stride * size, start + (offset + i) * size);
                         if (instanced)
                             GL.VertexAttribDivisor(name, 1);
                     }
@@ -144,9 +144,13 @@ namespace VisualEQ.Engine
         }
 
         public void Attach<T>(Buffer<T> buffer, params (int Name, Type Type)[] attributes) where T : struct =>
-            Attach(buffer, false, attributes);
+            Attach(buffer, false, 0, attributes);
+
+        // The same, with the first vertex `start` bytes into the buffer.
+        public void AttachAt<T>(Buffer<T> buffer, int start, params (int Name, Type Type)[] attributes) where T : struct =>
+            Attach(buffer, false, start, attributes);
 
         public void AttachInstanced<T>(Buffer<T> buffer, params (int Name, Type Type)[] attributes) where T : struct =>
-            Attach(buffer, true, attributes);
+            Attach(buffer, true, 0, attributes);
     }
 }

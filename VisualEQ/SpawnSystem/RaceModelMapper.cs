@@ -4,13 +4,14 @@ namespace VisualEQ.SpawnSystem
 {
     // EQ race id → 3-letter (or 4-letter, e.g. BOAT / SHIP) character-mesh code.
     //
-    // Codes are the OESCharacter.Name entries inside `*_chr_oes.zip` archives —
-    // see Loader.GetAvailableCharacterModels. Table derived from EQEmu's
-    // canonical race constants (common/races.h) and cross-referenced against
-    // live npc_types samples. Where a resolved code is not present in any
-    // loaded chr zip, SpawnManager falls back to the shared placeholder and
-    // logs the miss — decode the missing zone or add the model to a global
-    // chr zip to resolve it.
+    // Codes are the model names in the client's `*_chr.s3d` files, see ClientAssets.ModelsFor.
+    // Races 1-213 are the ones the Trilogy client knows. Its own table is the authority: the
+    // switch at eqgame.exe 0x4b156c, which adds M or F for gender 0 or 1 and, for a few races,
+    // a letter for gender 2 (0x4b14dd). Deliberately different here:
+    //   - Invisible man (127) is a human, because you have to see what you edit.
+    //   - Races whose model this client doesn't have, but that look like one it does have, get a
+    //     stand-in (elementals 209-212, grimlings, ...).
+    // Everything above 213 is from later expansions, from EQEmu's race list.
     //
     // Gender: playable races encode gender in the 3rd char (HUM/HUF, DAM/DAF).
     // Most creature races are gender-neutral. A few humanoid NPC races (44,
@@ -78,20 +79,21 @@ namespace VisualEQ.SpawnSystem
             {  22, new Entry("BET") },             // Beetle (LANTERN: BET,SPI — was wrongly "BEE")
             {  23, new Entry("CPM", "CPF") },      // Kerra (LANTERN: CPF,CPM)
             {  24, new Entry("FIS") },             // Fish (koalindl, sludge guppy)
-            {  25, new Entry("FAI") },             // Faerie
+            {  25, new Entry("FAM", "FAF") },      // Faerie
             {  26, new Entry("FRO") },             // Froglok (NPC)
             {  27, new Entry("FRG") },             // Froglok Ghoul
-            {  28, new Entry("SPO") },             // Sporali
+            {  28, new Entry("FUN") },             // Sporali
             {  29, new Entry("GAM", "GAM", "GAR") }, // Gargoyle (LANTERN: GAM,GAR — GAM primary, GAR anim source)
             {  30, new Entry("BEH") },             // Gasbag — LANTERN RaceData.csv (shares Beholder mesh with Evil Eye)
             {  31, new Entry("CUB") },             // Gelatinous Cube — LANTERN RaceData.csv (was wrongly SNA/"snake")
             {  32, new Entry("DRA") },             // Dragon (Kunark)
             {  33, new Entry("GHU") },             // Ghoul — confirmed by 'a_ghoul_yeoman'
             {  34, new Entry("BAT") },             // Bat
+            {  35, new Entry("HUM", "HUF") },      // Not in the client's table: human
             {  36, new Entry("RAT") },             // Rodent / large rat
             {  37, new Entry("SNA") },             // Snake
             {  38, new Entry("SPI") },             // Spider — was wrongly 'AVI'
-            {  39, new Entry("GNL") },             // Gnoll — was wrongly 'RAT'
+            {  39, new Entry("GNN") },             // Gnoll
             {  40, new Entry("GOB") },             // Goblin (Pickclaw)
             {  41, new Entry("GOR") },             // Gorilla
             {  42, new Entry("WOL", "WOF") },      // Wolf — classic WOL; Kunark scaled wolf / chokidai mesh is WOF (fieldofbone/nurga/warslikswood). Zone-local resolution in SpawnManager picks the right one per zone.
@@ -138,7 +140,7 @@ namespace VisualEQ.SpawnSystem
             //   rename is a LANTERN-only convenience for asset export and does
             //   not change what the classic client loads.
             {  72, new Entry("SHIP", "SHIP", "PRE") },
-            {  73, new Entry("LAUNCH") },          // Launch (Captain's Skiff)
+            {  73, new Entry("LAUNCHM", "LAUNCH", "LAUNCH") }, // Launch: LAUNCHM is the Captain's Skiff, LAUNCH the Gwenavyne and others
             {  74, new Entry("PIR") },             // Piranha
             {  75, new Entry("ELE") },             // Elemental (air / fire / water / earth)
             {  76, new Entry("PUM") },             // Puma (LANTERN: PUM,LIM)
@@ -147,16 +149,16 @@ namespace VisualEQ.SpawnSystem
             {  79, new Entry("BIX") },             // Bixie
             {  80, new Entry("REA") },             // Reanimated Hand (was wrongly "HAN")
             {  81, new Entry("RIM", "RIF") },      // Rivervale Citizen (LANTERN: RIM,DWM / RIF,DWF)
-            {  82, new Entry("SCR") },             // Scarecrow
+            {  82, new Entry("SCA") },             // Scarecrow
             {  83, new Entry("SKU") },             // Skunk
-            {  85, new Entry("SKE") },             // Skeleton (pet variant)
+            {  85, new Entry("SPE") },             // Spectre
             {  86, new Entry("SPH") },             // Sphinx (LANTERN: SPH,DRK — was wrongly "SPX")
             {  87, new Entry("ARM") },             // Armadillo (LANTERN: ARM,RAT)
             {  88, new Entry("CLM", "CLF") },      // Clockwork Gnome (LANTERN: CLM,DWM / CLF,DWF)
             {  89, new Entry("DRK") },             // Drake / ash-drakeling
             {  90, new Entry("HLM", "HLF") },      // Halas Citizen (LANTERN: HLM,ELM / HLF,ELF)
             {  91, new Entry("ALL") },             // Alligator — LANTERN RaceData.csv (was wrongly BAS/"basilisk")
-            {  92, new Entry("GRM") },             // Grobb Citizen (LANTERN: GRM,OGF / GRF,OGF; ogres use OGF for both)
+            {  92, new Entry("GRM", "GRF") },      // Grobb Citizen
             {  93, new Entry("OKM", "OKF") },      // Oggok Citizen (LANTERN: OKM,OGF / OKF,OGF)
             {  94, new Entry("KAM", "KAF") },      // Kaladim Citizen (LANTERN: KAM,DWM / KAF,DWF — was wrongly QCM/QCF)
             {  95, new Entry("CAZ") },             // Cazic-Thule (avatar)
@@ -165,8 +167,8 @@ namespace VisualEQ.SpawnSystem
             {  99, new Entry("DEN") },             // Denizen — LANTERN RaceData.csv (was wrongly AMY/"Amygdalan")
             { 100, new Entry("DER") },             // Rock Dervish (freporte has DER)
             { 101, new Entry("EFR") },             // Efreeti
-            { 102, new Entry("FRO") },             // Froglok Tadpole (uses base Froglok)
-            { 103, new Entry("PHI") },             // Phinigel Autropos
+            { 102, new Entry("FRT") },             // Froglok Tadpole
+            { 103, new Entry("KED") },             // Phinigel Autropos
             { 104, new Entry("LEE") },             // Leech
             { 105, new Entry("SWO") },             // Swordfish (freporte has SWO)
             { 106, new Entry("FEM", "FEF") },      // Felguard (LANTERN: FEM,ELM / FEF,ELF)
@@ -177,19 +179,19 @@ namespace VisualEQ.SpawnSystem
             { 111, new Entry("HAR") },             // Harpy
             { 112, new Entry("GFM", "GFF") },      // Fayguard (LANTERN: GFM,ELM / GFF,ELF)
             { 113, new Entry("DRI") },             // Drixie — LANTERN RaceData.csv (was wrongly DRK/"Fae Drake")
-            { 114, new Entry("GHO") },             // Ghost
+            { 114, new Entry("GSP") },             // Ghost Ship
             { 116, new Entry("SEA") },             // Seahorse
             { 117, new Entry("GDM") },             // Ghost Dwarf — LANTERN RaceData.csv (was wrongly HUM/HUF/"Torklar Battlemaster")
             { 118, new Entry("GEM", "GEF") },      // Erudite Ghost — LANTERN RaceData.csv (was wrongly SPE/"city spirit"; SPE is Spectre at race 85)
             { 119, new Entry("STC") },             // Sabertooth Cat
             { 120, new Entry("WOE") },             // Wolf Elemental — LANTERN RaceData.csv (was wrongly WOL/"Spirit Wolf")
             { 121, new Entry("GRG") },             // Gorgalosk
-            { 122, new Entry("HOR") },             // Horror construct
+            { 122, new Entry("DRU") },             // Dracoliche
             { 123, new Entry("INN") },             // Innoruuk
             { 124, new Entry("UNI") },             // Unicorn (was wrongly "NIG"!)
             { 125, new Entry("PEG") },             // Pegasus (was wrongly "QUI")
             { 126, new Entry("DJI") },             // Djinn (was wrongly "STM")
-            { 127, new Entry("HUM", "HUF") },      // Invisible-model / summoned-item — HUM base
+            { 127, new Entry("HUM", "HUF") },      // Invisible man. The client's IVM can't be seen, so the editor shows a human
             { 128, new Entry("IKM", "IKF") },      // Iksar Broodling / Kotiz — Iksar variant
             { 129, new Entry("SCR") },             // Scorpion — LANTERN RaceData.csv: SCR (was wrongly "SCO" which resolves nowhere → beetle fallback)
             { 130, new Entry("HUM", "HUF") },      // Taruun Guardian (human variant)
@@ -203,14 +205,16 @@ namespace VisualEQ.SpawnSystem
             { 139, new Entry("ICM", "ICF", "ICN") }, // Iksar Citizen (LANTERN: ICM/ICF/ICN,IKM)
             { 140, new Entry("FGI") },             // Forest Giant
             { 141, new Entry("BOAT") },            // Boat (a_boat, a_row_boat) — confirmed BOAT in global
+            { 142, new Entry("HUM", "HUF") },      // Not in the client's table: human
+            { 143, new Entry("HUM", "HUF") },      // Not in the client's table: human
             { 144, new Entry("BRN") },             // Burynai — LANTERN RaceData.csv: BRN (was wrongly "BUR" which resolves nowhere)
-            { 145, new Entry("OOZ") },             // Ooze / slime
+            { 145, new Entry("GOO") },             // Goo / slime
             { 146, new Entry("SSN") },             // Spectral Sarnak — LANTERN RaceData.csv (was wrongly SPE/"Spectral Guardian")
             { 147, new Entry("SIM") },             // Spectral Iksar — LANTERN RaceData.csv (was wrongly SPE/"Guardian of Xalgoz")
             { 148, new Entry("BAC") },             // Kunark Fish — LANTERN RaceData.csv (was wrongly BAR/"Barracuda")
             { 149, new Entry("ISC") },             // Iksar Scorpion — LANTERN RaceData.csv (was wrongly SPX/"Scorpikis")
-            { 150, new Entry("EROL") },            // Erollisi Marr — best-guess
-            { 151, new Entry("TRB") },             // Tribunal
+            { 150, new Entry("ERO") },             // Erollisi Marr
+            { 151, new Entry("TRI") },             // Tribunal
             { 153, new Entry("BRI") },             // Bristlebane
             { 154, new Entry("FDR") },             // Fay Drake (LANTERN: FDF,FDR — was wrongly "CHR")
             { 155, new Entry("SSK") },             // Sarnak Skeleton (LANTERN: SSK,SRW — was wrongly "SKE")
@@ -229,37 +233,40 @@ namespace VisualEQ.SpawnSystem
             { 168, new Entry("FMO") },             // Flying Monkey (LANTERN: FMO,DRK — was wrongly "HOL")
             { 169, new Entry("BTM") },             // Brontotherium (LANTERN: BTM,RHI — was wrongly "BRO")
             { 170, new Entry("SDE") },             // Snow Dervish (LANTERN: SDE,DML — was wrongly "SHG")
-            { 171, new Entry("WOL") },             // Direwolf — WOL base
+            { 171, new Entry("DIW") },             // Dire Wolf
             { 172, new Entry("MTC") },             // Manticore — LANTERN RaceData.csv (was wrongly MAN which resolves nowhere)
-            { 173, new Entry("ENT") },             // Entoling
-            { 174, new Entry("ISH") },             // Ice shade
+            { 173, new Entry("TOT") },             // Totem
+            { 174, new Entry("SPC") },             // Ice Spectre
             { 175, new Entry("ENA") },             // Enchanted Armor — LANTERN RaceData.csv (was wrongly ARS/"Armored Shadow")
             { 176, new Entry("SBU") },             // Snow Bunny — LANTERN RaceData.csv (was wrongly RAB/"Rabbit")
             { 177, new Entry("WAL") },             // Walrus
-            { 178, new Entry("GEO") },             // Geonid
+            { 178, new Entry("RGM") },             // Geonid
+            { 179, new Entry("HUM", "HUF") },      // Not in the client's table: human
+            { 180, new Entry("HUM", "HUF") },      // Not in the client's table: human
             { 181, new Entry("YAK") },             // Yak Man (LANTERN: YAK,GNN — was wrongly "TIZ")
             { 183, new Entry("COM", "COF", "COK") }, // Coldain (LANTERN: COM,DWM / COF,DWF / COK,DWM)
             { 184, new Entry("DR2") },             // Velious Dragons (LANTERN: DR2,TRK — was wrongly "VDR")
             { 185, new Entry("HAG") },             // Hag (LANTERN: HAG,ELF — was wrongly "KOB")
             { 187, new Entry("SIR") },             // Siren
             { 188, new Entry("FSG") },             // Frost Giant (Kael) — was wrongly "FRG" which is Froglok Ghoul (race 27)
-            { 189, new Entry("STG") },             // Storm Giant
-            { 190, new Entry("SHL") },             // Shellfish collector
+            { 189, new Entry("STM", "STF", "STG") }, // Storm Giant
+            { 190, new Entry("OTM") },             // Othmir
             { 191, new Entry("WLM") },             // Walrus Man — LANTERN RaceData.csv (was wrongly PAN/"Panda")
-            { 193, new Entry("TSE") },             // Tserrina Syl'Tor
+            { 192, new Entry("CCD") },             // Clockwork Dragon
+            { 193, new Entry("ABH") },             // Abhorrent
             { 194, new Entry("STU") },             // Sea Turtle (was wrongly "TOR")
             { 195, new Entry("BWD") },             // Black & White Dragons (LANTERN: BWD,TRK)
             { 196, new Entry("GDR") },             // Ghost Dragon (LANTERN: GDR,DRA — was wrongly "WRA")
             { 198, new Entry("PRI") },             // Prismatic Dragon (LANTERN: PRI,TRK — was wrongly "KER")
-            { 199, new Entry("SHK") },             // Shik'Nar
-            { 200, new Entry("HOP") },             // Rockhopper
+            { 199, new Entry("SKN") },             // Shik'Nar
+            { 200, new Entry("RHP") },             // Rockhopper
             { 201, new Entry("UNB") },             // Underbulk
             { 202, new Entry("GRM") },             // Grimling
-            { 203, new Entry("XAK") },             // Xakra
-            { 205, new Entry("SHA") },             // Shadel Bandit (best-guess)
-            { 206, new Entry("OWL") },             // Owlbear
-            { 207, new Entry("BEE") },             // Rhinobeetle
-            { 208, new Entry("COT") },             // Coterie / vampyre — best-guess
+            { 203, new Entry("VAC") },             // Xakra
+            { 205, new Entry("KHA") },             // Khati Sha / Shadel
+            { 206, new Entry("OWB") },             // Owlbear
+            { 207, new Entry("RNB") },             // Rhinobeetle
+            { 208, new Entry("VPM", "VPF") },      // Coterie / vampyre
             { 209, new Entry("ELE") },             // Elemental warrior
             { 210, new Entry("ELE") },             // Steam elemental
             { 211, new Entry("ELE") },             // Essence of Water / Air

@@ -2,67 +2,56 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
-using System.Threading.Tasks;
-using ImageLib;
 using MoreLinq;
 using VisualEQ.Common;
+using VisualEQ.ConverterCore;
 using VisualEQ.Engine;
 using VisualEQ.Materials;
 using static System.Console;
+using Mesh = VisualEQ.Engine.Mesh;
 
 namespace VisualEQ
 {
     internal class Loader
     {
-        internal static void LoadZoneFile(string path, EngineCore engine)
+        // Builds a zone from the client's files and uploads it. GL thread only.
+        internal static void LoadZone(ClientAssets assets, string name, EngineCore engine)
         {
-            using (var zip = ZipFile.OpenRead(path))
+            var zone = assets.BuildZone(name);
+            WriteLine($"Loading {zone.Name}");
+
+            engine.Add(FromMeshes(FromSkin(zone.Find<OESSkin>().First(), assets), new[] { Matrix4x4.Identity }, zone.Find<OESStaticMesh>()));
+
+            var objInstances = zone.Find<OESObject>().ToDictionary(x => x, x => new List<Matrix4x4>());
+            zone.Find<OESInstance>().ForEach(inst =>
             {
-                using (var ms = new MemoryStream())
-                {
-                    using (var temp = zip.GetEntry("main.oes")?.Open())
-                        temp?.CopyTo(ms);
-                    ms.Position = 0;
-                    var zone = OESFile.Read<OESZone>(ms);
-                    WriteLine($"Loading {zone.Name}");
-
-                    engine.Add(FromMeshes(FromSkin(zone.Find<OESSkin>().First(), path, zip), new[] { Matrix4x4.Identity }, zone.Find<OESStaticMesh>()));
-
-                    var objInstances = zone.Find<OESObject>().ToDictionary(x => x, x => new List<Matrix4x4>());
-                    zone.Find<OESInstance>().ForEach(inst =>
-                    {
-                        objInstances[inst.Object].Add(Matrix4x4.CreateScale(inst.Scale) * Matrix4x4.CreateFromQuaternion(inst.Rotation) * Matrix4x4.CreateTranslation(inst.Position));
-                    });
-                    foreach (var (obj, instances) in objInstances)
-                    {
-                        var model = FromMeshes(
-                            FromSkin(obj.Find<OESSkin>().First(), path, zip),
-                            instances.ToArray(),
-                            obj.Find<OESStaticMesh>()
-                        );
-                        model.IsFoliage = IsFoliageName(obj.Name);
-                        engine.Add(model);
-                    }
-
-                    zone.Find<OESLight>().ForEach(light => engine.AddLight(light.Position, light.Radius, light.Attenuation, light.Color));
-
-                    // Liquid regions (water/lava/slime) — DB-space AABBs stamped into the
-                    // .oes at convert time by ConverterCore. Consumed by "Snap Z to water"
-                    // in the sidebar. Zones converted before this feature landed have zero
-                    // OESRegion chunks; the query API just reports "no water here".
-                    var regionCount = 0;
-                    zone.Find<OESRegion>().ForEach(r =>
-                    {
-                        engine.AddRegion(r.Name, r.Kind, r.Min, r.Max);
-                        regionCount++;
-                    });
-                    if (regionCount > 0)
-                        WriteLine($"[Loader] Loaded {regionCount} region(s) for {zone.Name}");
-                }
+                objInstances[inst.Object].Add(Matrix4x4.CreateScale(inst.Scale) * Matrix4x4.CreateFromQuaternion(inst.Rotation) * Matrix4x4.CreateTranslation(inst.Position));
+            });
+            foreach (var (obj, instances) in objInstances)
+            {
+                var model = FromMeshes(
+                    FromSkin(obj.Find<OESSkin>().First(), assets),
+                    instances.ToArray(),
+                    obj.Find<OESStaticMesh>()
+                );
+                model.IsFoliage = IsFoliageName(obj.Name);
+                engine.Add(model);
             }
+
+            zone.Find<OESLight>().ForEach(light => engine.AddLight(light.Position, light.Radius, light.Attenuation, light.Color));
+
+            // Liquid regions (water/lava/slime): boxes in DB space, for "Snap Z to water" in
+            // the sidebar.
+            var regionCount = 0;
+            zone.Find<OESRegion>().ForEach(r =>
+            {
+                engine.AddRegion(r.Name, r.Kind, r.Min, r.Max);
+                regionCount++;
+            });
+            if (regionCount > 0)
+                WriteLine($"[Loader] Loaded {regionCount} region(s) for {zone.Name}");
         }
 
         // Classic-EQ vegetation ACTORDEFs follow "<theme><type><number>" naming:
@@ -134,229 +123,27 @@ namespace VisualEQ
             return model;
         }
 
-        // Returns all character model names available in a chr zip, or an empty set on failure.
-        internal static HashSet<string> GetAvailableCharacterModels(string path)
+        // Shared mesh geometry (VAOs + VBOs + index buffer). Every AniModel variant that differs
+        // only in material re-uses these — freporte's 24 human-male (texture, helm, face) combos
+        // share 13 of them. Cache is session-lifetime; GL resources aren't freed until app exit.
+        // MUST be accessed from the GL thread.
+        static readonly Dictionary<(ClientAssets Assets, string Archive, string Name, bool Seated, int Mesh), MeshGeometry> _meshGeometryCache
+            = new Dictionary<(ClientAssets, string, string, bool, int), MeshGeometry>();
+
+        // Shared textures. Every FromSkin call routes through here so the same picture uploads to
+        // GL once per session, not once per zone visit and once per (texture, helm, face) combo.
+        // Before this cache, zone swaps orphaned a wave of textures on the GPU: their finalizers
+        // run without a current GL context and can't delete them.
+        // Session-lifetime; MUST be accessed from the GL thread.
+        static readonly Dictionary<(ClientAssets Assets, string Name), Texture> _textureCache
+            = new Dictionary<(ClientAssets, string), Texture>();
+
+        // All character/zone texture creation goes through here.
+        static Texture GetOrUploadTexture(ClientAssets assets, string name)
         {
-            try
-            {
-                using (var zip = ZipFile.OpenRead(path))
-                using (var ms = new MemoryStream())
-                {
-                    using (var temp = zip.GetEntry("main.oes")?.Open())
-                        temp?.CopyTo(ms);
-                    ms.Position = 0;
-                    var root = OESFile.Read<OESRoot>(ms);
-                    return new HashSet<string>(
-                        root.Find<OESCharacter>().Select(c => c.Name),
-                        StringComparer.OrdinalIgnoreCase);
-                }
-            }
-            catch (Exception ex)
-            {
-                WriteLine($"[Loader] Could not enumerate models in '{path}': {ex.Message}");
-                return new HashSet<string>();
-            }
-        }
-
-        // Returns (model name → richness score) for a chr zip. Richness = animation set
-        // count + 1 (so any model with a bind-pose mesh beats "not present at all").
-        // Used by SpawnManager.BuildAvailableModels to pick the chr zip that actually
-        // has the model animated — zone-specific chr files often carry empty stubs for
-        // playable races that shadow the populated versions in global_chr, and we want
-        // the animated version to win.
-        //
-        // Caches by chr-zip file mtime so subsequent zone loads skip the whole
-        // enumerate-79-zips-and-parse-each-OES walk. Sharing GetOrLoadRoot means
-        // the OES tree is parsed at most once per file per session even if it's
-        // fetched here first and then again by LoadCharacter.
-        static readonly Dictionary<string, (long Mtime, Dictionary<string, int> Richness)> _richnessCache
-            = new Dictionary<string, (long, Dictionary<string, int>)>(StringComparer.OrdinalIgnoreCase);
-        static readonly object _richnessCacheLock = new object();
-        static bool _richnessDiskCacheLoaded;
-
-        // Disk-persisted richness cache. Path/mtime-keyed so it self-invalidates when
-        // any chr zip is re-decoded. First zone load with 79 chr zips would otherwise
-        // re-parse ~500 MB of OES data every time; loading this small file up front
-        // (populated by a prior session, or written after this session's parses) skips
-        // it entirely. Format is a plain-text `path|mtime|name=score,name=score…` per
-        // line — trivial to serialize, easy to inspect.
-        static string RichnessCachePath() =>
-            System.IO.Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData),
-                "VisualEQ", "richness-cache.txt");
-
-        static void LoadRichnessCacheFromDisk()
-        {
-            if (_richnessDiskCacheLoaded) return;
-            _richnessDiskCacheLoaded = true;
-            var path = RichnessCachePath();
-            if (!System.IO.File.Exists(path)) return;
-            try
-            {
-                foreach (var line in System.IO.File.ReadAllLines(path))
-                {
-                    var parts = line.Split('|');
-                    if (parts.Length != 3) continue;
-                    if (!long.TryParse(parts[1], out var mt)) continue;
-                    var richness = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var pair in parts[2].Split(','))
-                    {
-                        if (string.IsNullOrEmpty(pair)) continue;
-                        var kv = pair.Split('=');
-                        if (kv.Length != 2 || !int.TryParse(kv[1], out var score)) continue;
-                        richness[kv[0]] = score;
-                    }
-                    _richnessCache[parts[0]] = (mt, richness);
-                }
-            }
-            catch (Exception ex) { WriteLine($"[Loader] richness-cache read failed: {ex.Message}"); }
-        }
-
-        static void PersistRichnessEntry(string path, long mtime, Dictionary<string, int> richness)
-        {
-            try
-            {
-                var cachePath = RichnessCachePath();
-                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(cachePath));
-                var line = $"{path}|{mtime}|{string.Join(",", richness.Select(kv => $"{kv.Key}={kv.Value}"))}";
-                // Append-with-dedupe: read existing, replace matching path, write back.
-                var lines = System.IO.File.Exists(cachePath)
-                    ? new List<string>(System.IO.File.ReadAllLines(cachePath))
-                    : new List<string>();
-                lines.RemoveAll(l => l.StartsWith(path + "|", StringComparison.OrdinalIgnoreCase));
-                lines.Add(line);
-                System.IO.File.WriteAllLines(cachePath, lines);
-            }
-            catch (Exception ex) { WriteLine($"[Loader] richness-cache write failed: {ex.Message}"); }
-        }
-
-        internal static Dictionary<string, int> GetCharacterModelRichness(string path)
-        {
-            long mtime = 0;
-            try { mtime = System.IO.File.GetLastWriteTimeUtc(path).Ticks; } catch { }
-
-            lock (_richnessCacheLock)
-            {
-                LoadRichnessCacheFromDisk();
-                if (_richnessCache.TryGetValue(path, out var cached) && cached.Mtime == mtime)
-                    return cached.Richness;
-            }
-
-            var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                // Shallow scan — walks OES chunk tree by header only, skipping the
-                // OESAnimationBuffer vertex-data blocks that dominate parse time.
-                // Enough for the richness score (character name + anim/mesh child
-                // counts). LoadCharacter still uses GetOrLoadRoot's full parse when
-                // it actually needs to render a model.
-                using (var zip = ZipFile.OpenRead(path))
-                using (var ms = new MemoryStream())
-                {
-                    using (var temp = zip.GetEntry("main.oes")?.Open()) temp?.CopyTo(ms);
-                    ms.Position = 0;
-                    foreach (var (charName, anims, meshes) in OESFile.ShallowScanCharacters(ms))
-                    {
-                        var score = anims * 1000 + meshes;
-                        if (!result.TryGetValue(charName, out var cur) || score > cur)
-                            result[charName] = score;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                WriteLine($"[Loader] Could not enumerate models in '{path}': {ex.Message}");
-            }
-
-            lock (_richnessCacheLock) _richnessCache[path] = (mtime, result);
-            PersistRichnessEntry(path, mtime, result);
-            return result;
-        }
-
-        // Loads a character model. `animationWhitelist` (if non-null) restricts which named
-        // animation sets get uploaded to GL — massive win for spawn rendering, where we only
-        // need one idle animation per model. `""` (the mesh's built-in bind pose) is always
-        // included regardless of the whitelist.
-        //
-        // `singleFrame`: if true, keep only frame 0 of every animation.
-        //
-        // `textureIndex` (npc.Texture): armor tier — chars 5-6 of the material name.
-        // `helmTextureIndex` (npc.HelmTexture): helmet variant — selects which HE-region
-        //   Fragment36 mesh renders. Uses the OESMeshGroups chunk emitted by the converter.
-        // `faceIndex` (npc.Face): face variant — char 7 of the material name (HUMHE0001 →
-        //   HUMHE0011 for face 1).
-        //
-        // Missing variants fall back silently to the base PNG so races that don't ship the
-        // requested combo just render their default look.
-        // Parsed OES roots keyed by chr-zip path. Chr archives run 8–60 MB after the
-        // alt-scanner puts every skin/face variant into the skin; re-parsing per
-        // unique (code, texture, helm, face) combo blew up zone-load and per-spawn
-        // caching. The root itself is treated as read-only by LoadCharacter, so
-        // sharing the parsed tree across every combo is safe. Never cleared during
-        // a session — a single zone's chr set is small in total memory (few hundred
-        // MB max) and the alternative is re-parsing gigabytes per zone load.
-        static readonly Dictionary<string, OESRoot> _oesRootCache = new Dictionary<string, OESRoot>(StringComparer.OrdinalIgnoreCase);
-        static readonly object _oesRootCacheLock = new object();
-
-        // Shared mesh geometry (VAOs + VBOs + index buffer) keyed by
-        // (chr-zip path, model code, mesh index, singleFrame). Every AniModel variant
-        // that differs only in material re-uses these — freporte's 24 human-male
-        // (texture, helm, face) combos now share 13 VAO sets total instead of 312.
-        // Cache is session-lifetime; GL resources aren't freed until app exit.
-        // MUST be accessed from the GL thread (matches AnimatedMesh construction).
-        static readonly Dictionary<(string Path, string Name, int Mesh, bool SingleFrame), MeshGeometry> _meshGeometryCache
-            = new Dictionary<(string, string, int, bool), MeshGeometry>();
-
-        // Shared textures keyed by (zip path, PNG entry name). Every FromSkin call
-        // routes through here so the same PNG uploads to GL once per session, not once
-        // per zone visit and once per (texture, helm, face) combo. Before this cache,
-        // ClearCurrentZone dropped _modelCache references, but the underlying Texture
-        // GL handles never got deleted (finalizer thread can't safely GL.DeleteTexture
-        // without a current context), so every zone swap orphaned a wave of textures
-        // on the GPU — FPS crashed after a few swaps and shutdown finalizer walks got
-        // slower and slower. Session-lifetime; MUST be accessed from the GL thread.
-        static readonly Dictionary<(string ZipPath, string Entry), Texture> _textureCache
-            = new Dictionary<(string, string), Texture>(TextureCacheKeyComparer.Instance);
-
-        sealed class TextureCacheKeyComparer : IEqualityComparer<(string ZipPath, string Entry)>
-        {
-            public static readonly TextureCacheKeyComparer Instance = new TextureCacheKeyComparer();
-            public bool Equals((string ZipPath, string Entry) x, (string ZipPath, string Entry) y) =>
-                StringComparer.OrdinalIgnoreCase.Equals(x.ZipPath, y.ZipPath) &&
-                StringComparer.OrdinalIgnoreCase.Equals(x.Entry, y.Entry);
-            public int GetHashCode((string ZipPath, string Entry) o) =>
-                StringComparer.OrdinalIgnoreCase.GetHashCode(o.ZipPath ?? "") ^
-                (StringComparer.OrdinalIgnoreCase.GetHashCode(o.Entry ?? "") * 397);
-        }
-
-        // Decode + upload the PNG at `entryName` inside `zip`, or return the cached
-        // Texture if we've already uploaded it in this session. All character/zone
-        // texture creation goes through here.
-        static Texture GetOrUploadTexture(string zipPath, string entryName, ZipArchive zip)
-        {
-            var key = (zipPath, entryName);
-            if (_textureCache.TryGetValue(key, out var cached)) return cached;
-            using (var s = zip.GetEntry(entryName)?.Open())
-            {
-                var img = Png.Decode(Path.GetFileName(entryName), s);
-                var tex = new Texture(img, false);
-                _textureCache[key] = tex;
-                return tex;
-            }
-        }
-
-        static OESRoot GetOrLoadRoot(string path)
-        {
-            lock (_oesRootCacheLock)
-                if (_oesRootCache.TryGetValue(path, out var cached)) return cached;
-            using (var zip = ZipFile.OpenRead(path))
-            using (var ms = new MemoryStream())
-            {
-                using (var temp = zip.GetEntry("main.oes")?.Open()) temp?.CopyTo(ms);
-                ms.Position = 0;
-                var root = OESFile.Read<OESRoot>(ms);
-                lock (_oesRootCacheLock) _oesRootCache[path] = root;
-                return root;
-            }
+            if (!_textureCache.TryGetValue((assets, name), out var texture))
+                _textureCache[(assets, name)] = texture = new Texture(assets.Textures.Load(name), false);
+            return texture;
         }
 
         // Shutdown drop. Called from Controller.Shutdown before Process.Kill so the OS
@@ -366,125 +153,98 @@ namespace VisualEQ
         // context (and everything behind it) instantly regardless.
         internal static void ClearAllCaches()
         {
-            lock (_oesRootCacheLock)
-            {
-                _meshGeometryCache.Clear();
-                _oesRootCache.Clear();
-                _textureCache.Clear();
-            }
+            _meshGeometryCache.Clear();
+            _textureCache.Clear();
         }
 
-        internal static AniModel LoadCharacter(string path, string name, HashSet<string> animationWhitelist = null, bool singleFrame = false, int textureIndex = 0, int helmTextureIndex = 0, int faceIndex = 0)
+        // Loads a character model with one animation: standing idle, or sitting when `seated` and
+        // the model can sit. GL thread only.
+        //
+        // `textureIndex` (npc.Texture): armor tier — chars 5-6 of the material name.
+        // `helmTextureIndex` (npc.HelmTexture): helmet variant — selects which HE-region
+        //   Fragment36 mesh renders. Uses the OESMeshGroups chunk emitted by the converter.
+        // `faceIndex` (npc.Face): face variant — char 7 of the material name (HUMHE0001 →
+        //   HUMHE0011 for face 1).
+        //
+        // Missing variants fall back silently to the base texture so races that don't ship the
+        // requested combo just render their default look.
+        internal static AniModel LoadCharacter(ClientAssets assets, string archive, string name, bool seated = false, int textureIndex = 0, int helmTextureIndex = 0, int faceIndex = 0)
         {
-            var root = GetOrLoadRoot(path);
-            using (var zip = ZipFile.OpenRead(path))
+            var model = assets.GetCharacter(archive, name, seated)
+                ?? throw new InvalidDataException($"'{name}' in {archive} is damaged");
+            var oams = model.Find<OESAnimatedMesh>().ToList();
+            var materials = FromSkin(model.Find<OESSkin>().First(), assets, textureIndex, faceIndex, oams.Count);
+
+            // One set with a buffer per mesh, or none: then each mesh holds its own bind pose.
+            var animation = model.Find<OESAnimationSet>().FirstOrDefault();
+            var buffers = animation?.Find<OESAnimationBuffer>().ToList()
+                ?? oams.Select(oam => oam.Find<OESAnimationBuffer>().First()).ToList();
+            var animodel = new AniModel(animation?.Name ?? "");
+
+            // Helmet mesh group tags from the converter. Rule per LANTERN's
+            // SkeletonImporter + NonPlayableVariantHandler:
+            //   Group 0 → always render (base body, unrecognised sub-meshes)
+            //   Group 1 → base head + hair
+            //   Group N ≥ 2 → helmet variant N - 1
+            //
+            // If any secondary helmet group matches helmTextureIndex, render that
+            // secondary and hide the base head (LANTERN's HandleMainMeshes hides
+            // the last main mesh when a helmet is active). Otherwise fall back to
+            // rendering the base head — races whose helmet variants aren't in
+            // this OES yet (e.g. FPM whose FPMHE01 is an orphan Fragment36
+            // outside f10.Meshes) still show a head for helmTexture > 0.
+            var mgrp = model.Find<OESMeshGroups>().FirstOrDefault();
+            var groups = mgrp?.Groups ?? System.Array.Empty<uint>();
+            var wantedHelmetGroup = (uint)(helmTextureIndex + 1); // helmTexture=1 → group 2
+            var hasHelmetForRequest = helmTextureIndex > 0 && groups.Any(g => g == wantedHelmetGroup);
+            bool ShouldRender(int meshIdx)
             {
-                {
-                    var model = root.Find<OESCharacter>().First(x => x.Name == name);
-                    var oams = model.Find<OESAnimatedMesh>().ToList();
-
-                    var materials = FromSkin(model.Find<OESSkin>().First(), path, zip, textureIndex, faceIndex, oams.Count);
-
-                    var allAniSets = model.Find<OESAnimationSet>().ToList();
-                    var anisets = allAniSets
-                        .Where(x => animationWhitelist == null || animationWhitelist.Contains(x.Name))
-                        .Select(x => (x.Name, x.Find<OESAnimationBuffer>().ToList()))
-                        .ToDictionary(t => t.Name, t => t.Item2);
-
-                    var extras = "";
-                    if (textureIndex != 0) extras += $" (texture={textureIndex})";
-                    if (helmTextureIndex != 0) extras += $" (helm={helmTextureIndex})";
-                    if (faceIndex != 0) extras += $" (face={faceIndex})";
-                    WriteLine($"Loading {model.Name}: kept [{string.Join(",", anisets.Keys)}] " +
-                              $"of {allAniSets.Count} → [{string.Join(",", allAniSets.Select(a => a.Name))}]" +
-                              (singleFrame ? " (single-frame)" : "") + extras);
-
-                    var animodel = new AniModel();
-                    foreach (var setName in anisets.Keys) animodel.AvailableAnimations.Add(setName);
-
-                    // Helmet mesh group tags from the converter. Rule per LANTERN's
-                    // SkeletonImporter + NonPlayableVariantHandler:
-                    //   Group 0 → always render (base body, unrecognised sub-meshes)
-                    //   Group 1 → base head + hair
-                    //   Group N ≥ 2 → helmet variant N - 1
-                    //
-                    // If any secondary helmet group matches helmTextureIndex, render that
-                    // secondary and hide the base head (LANTERN's HandleMainMeshes hides
-                    // the last main mesh when a helmet is active). Otherwise fall back to
-                    // rendering the base head — races whose helmet variants aren't in
-                    // this OES yet (e.g. FPM whose FPMHE01 is an orphan Fragment36
-                    // outside f10.Meshes) still show a head for helmTexture > 0.
-                    var mgrp = model.Find<OESMeshGroups>().FirstOrDefault();
-                    var groups = mgrp?.Groups ?? System.Array.Empty<uint>();
-                    var wantedHelmetGroup = (uint)(helmTextureIndex + 1); // helmTexture=1 → group 2
-                    var hasHelmetForRequest = helmTextureIndex > 0 && groups.Any(g => g == wantedHelmetGroup);
-                    bool ShouldRender(int meshIdx)
-                    {
-                        var g = meshIdx < groups.Length ? groups[meshIdx] : 0u;
-                        if (g == 0) return true;
-                        if (g == 1) return !hasHelmetForRequest; // base head unless a helmet replaces it
-                        return g == wantedHelmetGroup;
-                    }
-
-                    IReadOnlyList<IReadOnlyList<float>> TruncateToFirst(IReadOnlyList<IReadOnlyList<float>> vbs) =>
-                        singleFrame && vbs.Count > 1 ? new[] { vbs[0] } : vbs;
-
-                    // Bounds computed from the IDLE animation the spawn will actually
-                    // render (matches SpawnManager.SpawnAnimationCandidates order:
-                    // P01 > P02 > P03 > L01 > L02 > L03 > O01 > STA > POS > bind). Using
-                    // bind pose gave wrong Z for dragons — their bind has legs way down
-                    // (MinZ ≈ -7) but P01 tucks the body up (MinZ ≈ -3), so foot-aligning
-                    // to bind's MinZ leaves the rendered mesh floating above ground.
-                    // Group 0 (always render) + group 1 (base head) only. Skip helmet
-                    // variants (group ≥ 2) — they don't affect ground contact.
-                    string[] idleOrder = { "P01", "P02", "P03", "L01", "L02", "L03", "O01", "STA", "POS" };
-                    string idleAnim = idleOrder.FirstOrDefault(a => anisets.ContainsKey(a)) ?? "";
-                    float minX = float.MaxValue, maxX = float.MinValue;
-                    float minY = float.MaxValue, maxY = float.MinValue;
-                    float minZ = float.MaxValue, maxZ = float.MinValue;
-                    oams.ForEach((oam, i) =>
-                    {
-                        if (!ShouldRender(i)) return;
-                        var geomKey = (path, name, i, singleFrame);
-                        if (!_meshGeometryCache.TryGetValue(geomKey, out var geom))
-                        {
-                            var animations = anisets.Select(kv => (kv.Key, kv.Value[i])).ToDictionary(t => t.Key, t => t.Item2);
-                            animations[""] = oam.Find<OESAnimationBuffer>().First();
-                            var built = animations.ToDictionary(kv => kv.Key, kv => TruncateToFirst(kv.Value.VertexBuffers));
-                            geom = new MeshGeometry(oam.IndexBuffer.ToArray(), built);
-                            _meshGeometryCache[geomKey] = geom;
-                        }
-                        var g = i < groups.Length ? groups[i] : 0u;
-                        if (g == 0 || g == 1)
-                        {
-                            // Pick the SAME anim buffer SpawnManager will render for this mesh.
-                            OESAnimationBuffer picked = null;
-                            if (idleAnim != "" && anisets.TryGetValue(idleAnim, out var abList) && i < abList.Count)
-                                picked = abList[i];
-                            if (picked == null) picked = oam.Find<OESAnimationBuffer>().First(); // bind fallback
-                            var buf = picked.VertexBuffers[0];
-                            for (int v = 0; v < buf.Count; v += 8)
-                            {
-                                var x = buf[v];
-                                var y = buf[v + 1];
-                                var z = buf[v + 2];
-                                if (x < minX) minX = x; if (x > maxX) maxX = x;
-                                if (y < minY) minY = y; if (y > maxY) maxY = y;
-                                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-                            }
-                        }
-                        animodel.Add(new AnimatedMesh(materials[i], geom));
-                    });
-                    if (minZ < float.MaxValue)
-                    {
-                        animodel.AuthoredMinX = minX; animodel.AuthoredMaxX = maxX;
-                        animodel.AuthoredMinY = minY; animodel.AuthoredMaxY = maxY;
-                        animodel.AuthoredMinZ = minZ; animodel.AuthoredMaxZ = maxZ;
-                    }
-
-                    return animodel;
-                }
+                var g = meshIdx < groups.Length ? groups[meshIdx] : 0u;
+                if (g == 0) return true;
+                if (g == 1) return !hasHelmetForRequest; // base head unless a helmet replaces it
+                return g == wantedHelmetGroup;
             }
+
+            // Bounds of the first frame. The bind pose would give the wrong Z for dragons — their
+            // bind has legs way down (MinZ ≈ -7) but P01 tucks the body up (MinZ ≈ -3), so
+            // foot-aligning to bind's MinZ leaves the rendered mesh floating above ground.
+            // Group 0 (always render) + group 1 (base head) only. Skip helmet
+            // variants (group ≥ 2) — they don't affect ground contact.
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minY = float.MaxValue, maxY = float.MinValue;
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+            oams.ForEach((oam, i) =>
+            {
+                if (!ShouldRender(i)) return;
+                var geomKey = (assets, archive, name, seated, i);
+                if (!_meshGeometryCache.TryGetValue(geomKey, out var geom))
+                    _meshGeometryCache[geomKey] = geom = new MeshGeometry(
+                        oam.IndexBuffer.ToArray(),
+                        new[] { (animodel.Animation, animation?.Speed ?? 1f, buffers[i].VertexBuffers) });
+                var g = i < groups.Length ? groups[i] : 0u;
+                if (g == 0 || g == 1)
+                {
+                    var buf = buffers[i].VertexBuffers[0];
+                    for (int v = 0; v < buf.Count; v += 8)
+                    {
+                        var x = buf[v];
+                        var y = buf[v + 1];
+                        var z = buf[v + 2];
+                        if (x < minX) minX = x; if (x > maxX) maxX = x;
+                        if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+                    }
+                }
+                animodel.Add(new AnimatedMesh(materials[i], geom));
+            });
+            if (minZ < float.MaxValue)
+            {
+                animodel.AuthoredMinX = minX; animodel.AuthoredMaxX = maxX;
+                animodel.AuthoredMinY = minY; animodel.AuthoredMaxY = maxY;
+                animodel.AuthoredMinZ = minZ; animodel.AuthoredMaxZ = maxZ;
+            }
+
+            return animodel;
         }
 
         // Parses a chr texture filename per LANTERN's MaterialList.ParseCharacterSkin
@@ -519,20 +279,13 @@ namespace VisualEQ
             return (race + region + subpart, v);
         }
 
-        static List<Material> FromSkin(OESSkin skin, string zipPath, ZipArchive zip, int textureIndex = 0, int faceIndex = 0, int materialsToBuild = -1) =>
-            FromSkinInner(skin, zipPath, zip, textureIndex, faceIndex, materialsToBuild);
-
         // `materialsToBuild` caps how many Material objects (with GL texture uploads)
         // are actually built. Character skins carry many extra OESMaterials the
         // converter emits for variant/face lookup — we don't want to allocate GL
         // textures for those. -1 = build every material (used by zone/object skins).
-        // `zipPath` is the on-disk path of `zip` — used as the zip half of the
-        // (zipPath, entryName) key for the session-lifetime `_textureCache`. Two
-        // Materials picking the same PNG will end up sharing the same Texture,
-        // even across zone swaps and (texture, helm, face) combos of the same chr.
-        static List<Material> FromSkinInner(OESSkin skin, string zipPath, ZipArchive zip, int textureIndex, int faceIndex, int materialsToBuild)
+        static List<Material> FromSkin(OESSkin skin, ClientAssets assets, int textureIndex = 0, int faceIndex = 0, int materialsToBuild = -1)
         {
-            // Build 9-char basename → zip-entry-name lookup. All alt materials the
+            // Build 9-char basename → texture name lookup. All alt materials the
             // converter extracted (skin variants + face variants) show up here. Look-up
             // is by exact combined-transform basename computed per original.
             Dictionary<string, string> byBaseName = null;
@@ -556,7 +309,7 @@ namespace VisualEQ
             //   armor tier (npc.Texture): replace chars 5-6 with textureIndex.ToString("00")
             //   face      (npc.Face):    replace char 7 with faceIndex.ToString()[0]
             // Falls back progressively to just skin, just face, or the original if the
-            // combined variant PNG isn't present in the zip.
+            // combined variant isn't there.
             string PickVariantFilename(string original)
             {
                 if (byBaseName == null) return original;
@@ -597,7 +350,7 @@ namespace VisualEQ
                 var textures = mat.Find<OESTexture>().Select(x =>
                 {
                     var loadFilename = PickVariantFilename(x.Filename);
-                    return GetOrUploadTexture(zipPath, loadFilename, zip);
+                    return GetOrUploadTexture(assets, loadFilename);
                 }).ToArray();
 
                 switch (effect.Name)

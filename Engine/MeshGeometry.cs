@@ -1,53 +1,73 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using MoreLinq;
-using VisualEQ.Common;
 using OpenTK.Graphics.OpenGL4;
 
 namespace VisualEQ.Engine
 {
-    // Shared per-mesh GL state: index buffer + per-animation vertex buffers and VAOs.
-    // Instantiated once per (chr-zip, model, mesh-index, singleFrame) tuple and reused
-    // across every AniModel variant that differs only in material (texture, helm, face).
-    // Before this class existed, each variant AniModel duplicated its own VBOs/VAOs —
-    // one Freeport with 24 human-male combos allocated 24 × 13 = 312 unique VAO sets
-    // instead of the 13 the geometry actually needs.
+    // Shared per-mesh GL state: index buffer + one vertex buffer and VAO per animation.
+    // Instantiated once per (archive, model, pose, mesh index) and reused across every
+    // AniModel variant that differs only in material (texture, helm, face).
     public class MeshGeometry
     {
-        public readonly Buffer<uint> IndexBuffer;
-        public readonly Dictionary<string, (IReadOnlyList<Vao> Vaos, IReadOnlyList<Buffer<float>> Buffers)> Animations;
+        const int FloatsPerVertex = 8; // position, normal, texture coordinates
 
-        public MeshGeometry(uint[] indices, Dictionary<string, IReadOnlyList<IReadOnlyList<float>>> animations)
+        // All frames of an animation follow each other in one buffer, and the first one is
+        // repeated at the end. The VAO sees that buffer twice, the second time one frame
+        // further on, so a single VAO can draw any frame blended into the next: only the base
+        // vertex changes. (A VAO per frame would be hundreds of them for each humanoid.)
+        public class Animation
         {
-            IndexBuffer = new Buffer<uint>(indices, BufferTarget.ElementArrayBuffer);
-            Animations = animations.Select(kv =>
+            public readonly int FrameCount;
+            public readonly float FrameTime; // seconds
+
+            readonly int VerticesPerFrame;
+            readonly Buffer<float> Vertices;
+            readonly Vao Vao = new Vao();
+
+            internal Animation(Buffer<uint> indices, IReadOnlyList<IReadOnlyList<float>> frames, float frameTime)
             {
-                var buffers = kv.Value.Select(x => new Buffer<float>(x.ToArray())).ToList();
-                var vaos = buffers.Count.Times(i =>
-                {
-                    var vao = new Vao();
-                    vao.Attach(IndexBuffer);
-                    vao.Attach(buffers[i], (0, typeof(Vector3)), (1, typeof(Vector3)), (2, typeof(Vector2)));
-                    vao.Attach(buffers[(i + 1) % buffers.Count], (3, typeof(Vector3)), (4, typeof(Vector3)), (5, typeof(Vector2)));
-                    return vao;
-                }).ToList();
-                return (kv.Key, ((IReadOnlyList<Vao>)vaos, (IReadOnlyList<Buffer<float>>)buffers));
-            }).ToDictionary(x => x.Item1, x => x.Item2);
+                FrameCount = frames.Count;
+                FrameTime = frameTime;
+                VerticesPerFrame = frames[0].Count / FloatsPerVertex;
+
+                var moves = FrameCount > 1;
+                Vertices = new Buffer<float>((moves ? frames.Concat(new[] { frames[0] }) : frames).SelectMany(x => x).ToArray());
+                Vao.Attach(indices);
+                Vao.Attach(Vertices, (0, typeof(Vector3)), (1, typeof(Vector3)), (2, typeof(Vector2)));
+                Vao.AttachAt(Vertices, moves ? VerticesPerFrame * FloatsPerVertex * sizeof(float) : 0,
+                    (3, typeof(Vector3)), (4, typeof(Vector3)), (5, typeof(Vector2)));
+            }
+
+            internal void Draw(int frame, int indexCount) => Vao.Bind(() =>
+                GL.DrawElementsBaseVertex(PrimitiveType.Triangles, indexCount, DrawElementsType.UnsignedInt, IntPtr.Zero, frame * VerticesPerFrame));
+
+            internal void Destroy()
+            {
+                Vao.Destroy();
+                Vertices.Destroy();
+            }
         }
 
+        readonly Buffer<uint> IndexBuffer;
+        public readonly IReadOnlyDictionary<string, Animation> Animations;
+
+        public MeshGeometry(uint[] indices, IEnumerable<(string Name, float FrameTime, IReadOnlyList<IReadOnlyList<float>> Frames)> animations)
+        {
+            IndexBuffer = new Buffer<uint>(indices, BufferTarget.ElementArrayBuffer);
+            Animations = animations.ToDictionary(x => x.Name, x => new Animation(IndexBuffer, x.Frames, x.FrameTime));
+        }
+
+        public void Draw(Animation animation, int frame) => animation.Draw(frame, IndexBuffer.Length);
+
         // Releases every GL object owned by this geometry. Must run on the GL thread —
-        // Buffer/Vao.Destroy() call GL.DeleteBuffer / DeleteVertexArray directly. Called
-        // from Loader.ClearAllCaches at shutdown so the finalizer thread doesn't have to
-        // process thousands of Buffer/Vao finalizers on a stale context.
+        // Buffer/Vao.Destroy() call GL.DeleteBuffer / DeleteVertexArray directly.
         public void Destroy()
         {
             IndexBuffer.Destroy();
-            foreach (var (vaos, buffers) in Animations.Values)
-            {
-                foreach (var vao in vaos) vao.Destroy();
-                foreach (var buf in buffers) buf.Destroy();
-            }
+            foreach (var animation in Animations.Values)
+                animation.Destroy();
         }
     }
 }

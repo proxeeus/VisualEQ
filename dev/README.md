@@ -29,17 +29,13 @@ itself lives in `dev/`.
 - **`visualeq.bat`** — Debug-build launcher into the in-app main menu. This is
   the everyday "run what I just built" script.
 - **`load_zone.bat [eq_path] [zone_name]`** — legacy CLI-style launcher that
-  skips the menu and loads a zone directly. **Note:** still references the
-  pre-Slice-1 `ConverterApp/` and `VisualEQ/` output layout for
-  `*_oes.zip` lookup and writes/reads `eq_config.txt`. The current app writes
-  to `%APPDATA%\VisualEQ\zones\` and reads settings from
-  `%APPDATA%\VisualEQ\settings.json`. If you actually want to use this script,
-  either copy zips into `ConverterApp/` manually or use the in-app menu
-  instead.
+  skips the menu and loads a zone directly. **Note:** it still converts the zone
+  into `ConverterApp/` first and keeps `eq_config.txt`. The app needs neither: it
+  reads the client in the settings' EQ install path
+  (`%APPDATA%\VisualEQ\settings.json`). `VisualEQ.exe <zone>` does the same.
 - **`list_models.bat`** — interactive character-model dumper backed by the
-  `ModelLister` project. Same caveat as `load_zone.bat` — reads from the
-  pre-Slice-1 layout. `VisualEQ.exe --list-models` is the current supported
-  path.
+  `ModelLister` project. It reads zips written by
+  `ConverterApp`. `VisualEQ.exe <zone> --list-models` needs no zips.
 
 ## Building a release zip
 

@@ -4,7 +4,7 @@ A visual editor for managing EQEmu zone spawn data. This tool allows server admi
 
 ## Features
 
-- Visualize all NPC spawn locations in a zone
+- Visualize all NPC spawn locations in a zone, with idle animations and sitting NPCs
 - Drag and drop NPCs to position them precisely within the game world
 - Edit spawn properties, groups, and paths
 - Save changes directly to the EQEmu database
@@ -14,10 +14,9 @@ A visual editor for managing EQEmu zone spawn data. This tool allows server admi
 1. Grab the latest zip from the [Releases page](https://github.com/proxeeus/VisualEQ/releases). It's a self-contained Windows x64 build — no .NET install required.
 2. Unzip anywhere and run `VisualEQ.exe`.
 3. In the main menu, open **Settings**:
-   - Set your **EverQuest install path** (used by the in-app decoder to read the game's S3D/WLD assets).
+   - Set your **EverQuest install path** (zones and models are read straight from the game's files; nothing is converted or copied).
    - Optionally set **Database Connection** for spawn editing. Without a DB, the app is a viewer only.
-4. Open **Decode New Zone** to convert one zone from your EQ install, or click **Decode All** there to convert every zone that isn't decoded yet, one after the other. Converted zips land in `%APPDATA%\VisualEQ\zones\`.
-5. Load a zone from the main menu list.
+4. Pick a zone from the main menu list.
 
 Press **F10** while a zone is loaded to return to the main menu and swap zones.
 
