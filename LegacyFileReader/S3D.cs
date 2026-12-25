@@ -40,7 +40,13 @@ namespace VisualEQ.LegacyFileReader
             ).ToList();
 
             var dchunk = chunks.First(x => x.Crc == 0x61580AC9);
-            chunks = chunks.Where(x => x.Crc != 0x61580AC9).OrderBy(x => x.Offset).ToList();
+
+            // Same rule as the Trilogy client (eqgfx_dx7.dll, FUN_10051f60): files are found by the
+            // CRC of their name, never by position, and the first entry wins if a CRC is repeated.
+            var byCrc = new Dictionary<uint, (uint Offset, uint Size)>();
+            foreach (var chunk in chunks)
+                if (!byCrc.ContainsKey(chunk.Crc))
+                    byCrc[chunk.Crc] = (chunk.Offset, chunk.Size);
 
             var dir = DecompressChunk(dchunk.Offset, dchunk.Size);
             using (var dms = new MemoryStream(dir))
@@ -48,23 +54,31 @@ namespace VisualEQ.LegacyFileReader
                 using (var dbr = new BinaryReader(dms))
                 {
                     var fileCount = dbr.ReadUInt32();
-                    // Was Debug.Assert(fileCount == chunks.Count). Same reason as the
-                    // magic check above — this trips on Velious character S3Ds
-                    // (velketor_chr, greatdivide_chr, ...) whose directory chunk declares
-                    // fewer files than the header's non-directory chunk count. Debug.Assert
-                    // hard-killed the process on any decode of an affected zone; a real
-                    // exception lets the caller show a status-line failure and keep running.
-                    if (fileCount != chunks.Count)
-                        throw new InvalidDataException(
-                            $"S3D/PFS directory declares {fileCount} files but the header has {chunks.Count} non-directory chunks in '{fn}'. " +
-                            "The archive may be malformed, or the reader may need to tolerate extra chunks.");
                     for (var i = 0; i < fileCount; ++i)
                     {
-                        var str = Encoding.ASCII.GetString(dbr.ReadBytes(dbr.ReadInt32())).TrimEnd('\0');
-                        Files[str.ToLower()] = (chunks[i].Offset, chunks[i].Size);
+                        var str = Encoding.ASCII.GetString(dbr.ReadBytes(dbr.ReadInt32())).TrimEnd('\0').ToLower();
+                        // The client never reads this list of names, so it can hold one with no
+                        // data: greatdivide_chr still lists growthplane_chr.wld and velketor_chr
+                        // still lists kael_chr.wld. The client can't open those, so skip them.
+                        if (byCrc.TryGetValue(NameCrc(str), out var chunk))
+                            Files[str] = chunk;
                     }
                 }
             }
+        }
+
+        // The client's file name hash (eqgfx_dx7.dll, FUN_10054b80): CRC-32, polynomial 0x04C11DB7,
+        // most significant bit first, starting at 0, over the lowercase name and its null.
+        static uint NameCrc(string name)
+        {
+            uint crc = 0;
+            foreach (var b in Encoding.ASCII.GetBytes(name + '\0'))
+            {
+                crc ^= (uint) b << 24;
+                for (var i = 0; i < 8; ++i)
+                    crc = (crc & 0x80000000) != 0 ? (crc << 1) ^ 0x04C11DB7 : crc << 1;
+            }
+            return crc;
         }
 
         byte[] DecompressChunk(uint offset, uint tsize)
