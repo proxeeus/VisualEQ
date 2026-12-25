@@ -1853,9 +1853,8 @@ namespace VisualEQ
         // When the geometry LRU exceeds cap, drop the geometry fields on the oldest entries
         // (pose + row data survive so the next visit still skips DB and restores viewpoint —
         // just reads the client files + rebuilds the octree). Deliberately does NOT call
-        // GL.Delete* on the evicted Meshes; the Vao/Buffer wrappers become unreachable and
-        // will finalize eventually. Sessions that cycle through >6 zones will leak some GPU
-        // memory over their lifetime — acceptable tradeoff for a simple cache.
+        // GL.Delete* on the evicted Meshes; the Vao/Buffer wrappers become unreachable, and once
+        // they are garbage collected the render loop deletes their GL objects (Engine/GLTrash.cs).
         void EvictLruGeometryIfNeeded()
         {
             while (_geometryLru.Count > MaxGeometryZones)
