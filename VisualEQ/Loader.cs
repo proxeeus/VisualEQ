@@ -132,8 +132,6 @@ namespace VisualEQ
 
         // Shared textures. Every FromSkin call routes through here so the same picture uploads to
         // GL once per session, not once per zone visit and once per (texture, helm, face) combo.
-        // Before this cache, zone swaps orphaned a wave of textures on the GPU: their finalizers
-        // run without a current GL context and can't delete them.
         // Session-lifetime; MUST be accessed from the GL thread.
         static readonly Dictionary<(ClientAssets Assets, string Name), Texture> _textureCache
             = new Dictionary<(ClientAssets, string), Texture>();

@@ -52,8 +52,12 @@ namespace VisualEQ.Engine
             }
         }
 
-        ~Buffer() => Destroy();
+        ~Buffer()
+        {
+            if (!Destroyed) GLTrash.Add(GLTrash.Kind.Buffer, Object);
+        }
 
+        // On the GL thread only.
         public void Destroy()
         {
             if (Destroyed) return;

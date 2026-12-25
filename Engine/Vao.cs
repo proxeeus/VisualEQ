@@ -17,14 +17,28 @@ namespace VisualEQ.Engine
         readonly List<object> AttachedBuffers = new List<object>(); // Prevent garbage collection
 
         public Vao() => Id = GL.GenVertexArray();
-        ~Vao() => Destroy();
+        ~Vao()
+        {
+            if (!Destroyed) GLTrash.Add(GLTrash.Kind.VertexArray, Id);
+        }
 
+        // On the GL thread only.
         public void Destroy()
         {
             if (Destroyed) return;
             Destroyed = true;
-            Unbind();
-            GL.DeleteVertexArray(Id);
+            Delete(Id);
+        }
+
+        internal static void Delete(int id)
+        {
+            // OpenGL hands the id out again, so Bind() must not take the next Vao for this one.
+            if (Current == id)
+            {
+                GL.BindVertexArray(0);
+                Current = 0;
+            }
+            GL.DeleteVertexArray(id);
         }
 
         public void Bind()

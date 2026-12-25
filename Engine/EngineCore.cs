@@ -1021,6 +1021,8 @@ namespace VisualEQ.Engine
 
         protected override void OnRenderFrame(FrameEventArgs e)
         {
+            GLTrash.Empty();
+
             FrameTime = Time;
             if (FrameTimes.Count == 200)
                 FrameTimes.RemoveAt(0);

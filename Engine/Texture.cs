@@ -47,10 +47,12 @@ namespace VisualEQ.Engine
                 GL.GenerateMipmap(GenerateMipmapTarget.Texture2D);
         }
 
-        ~Texture() => Destroy();
+        ~Texture()
+        {
+            if (!Destroyed) GLTrash.Add(GLTrash.Kind.Texture, Id);
+        }
 
-        // Idempotent GL cleanup. Callable from the GL thread at shutdown so the finalizer
-        // thread (which has no current GL context) doesn't have to touch the driver.
+        // Idempotent GL cleanup. On the GL thread only.
         public void Destroy()
         {
             if (Destroyed) return;
