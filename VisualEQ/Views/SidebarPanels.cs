@@ -482,6 +482,17 @@ namespace VisualEQ.Views
             if (editable)
             {
                 ImGui.Spacing();
+                if (zp.CanDuplicate)
+                {
+                    if (ImGui.Button($"Duplicate###{Id}zpDup", new Vector2(130, 24)))
+                    {
+                        FinishEdits();
+                        ctrl.DuplicateSelectedBox();
+                        return;
+                    }
+                    Look.Tip("Puts the same box next to it (Ctrl+D)");
+                    ImGui.SameLine();
+                }
                 if (DeleteButton("Delete", "zp" + row.Id, 130)) { ctrl.DeleteSelectedZonePoint(); return; }
             }
             ImGui.Spacing();

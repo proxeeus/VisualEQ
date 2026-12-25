@@ -321,7 +321,7 @@ namespace VisualEQ.EditSystem
             KeepZ        = src.KeepZ,
         };
 
-        static TrilogyZonePoint CloneRow(TrilogyZonePoint src) => new TrilogyZonePoint
+        public static TrilogyZonePoint CloneRow(TrilogyZonePoint src) => new TrilogyZonePoint
         {
             Id           = src.Id,
             Zone         = src.Zone,
