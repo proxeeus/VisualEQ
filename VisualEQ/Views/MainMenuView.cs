@@ -87,14 +87,19 @@ namespace VisualEQ.Views
         private Task<DecodeResult> _decodeTask;
         private string _decodeLabel;
 
-        // Batch decoder state for "Decode common globals". _batchProgress is updated by the
-        // background task and read by the render thread — a simple lock keeps it consistent.
+        // Batch decoder state for "Decode All" and "Decode common globals" (one runs at a time).
+        // Updated by the background task and read by the render thread — a simple lock keeps
+        // it consistent.
         private Task _batchTask;
+        private string _batchLabel = "";
         private readonly object _batchLock = new object();
         private string _batchProgress = "";
         private int _batchDone;
         private int _batchTotal;
         private int _batchSucceeded;
+        private readonly List<string> _batchFailures = new List<string>();
+        private bool _batchStop;
+        private int _batchListed;   // _batchDone at the last zone-list refresh; render thread only
 
         // Two-click confirmation state for the destructive "delete decoded globals" action.
         private bool _deleteGlobalsPending;
@@ -293,28 +298,40 @@ namespace VisualEQ.Views
             {
                 string current;
                 int done, total, ok;
+                bool stop;
                 lock (_batchLock)
                 {
                     current = _batchProgress;
                     done = _batchDone;
                     total = _batchTotal;
                     ok = _batchSucceeded;
+                    stop = _batchStop;
                 }
-                ImGui.Text($"Batch decoding globals: {done}/{total} ({ok} succeeded)");
+                ImGui.Text($"Decoding {_batchLabel}: {done}/{total} ({ok} succeeded)");
+                ImGui.ProgressBar(total == 0 ? 0f : (float)done / total, new Vector2(0, 22), $"{done}/{total}");
                 if (current != "") ImGui.Text($"Current: {current}");
-                ImGui.Text("(This can take several minutes. Progress in the console window.)");
+                if (stop)
+                    ImGui.Text("Stopping after this one...");
+                else if (ImGui.Button($"Stop###{Id}dgs", new Vector2(120, 28)))
+                    lock (_batchLock) _batchStop = true;
                 return;
             }
 
-            if (ImGui.Button($"Decode###{Id}dgo", new Vector2(180, 28)))
+            if (ImGui.Button($"Decode###{Id}dgo", new Vector2(120, 28)))
                 BeginDecode();
+
+            ImGui.SameLine();
+
+            if (ImGui.Button($"Decode All###{Id}dga", new Vector2(120, 28)))
+                BeginDecodeAll();
 
             ImGui.SameLine();
 
             if (ImGui.Button($"Decode common globals###{Id}dgb", new Vector2(220, 28)))
                 BeginBatchDecodeGlobals();
 
-            ImGui.Text("Batch: decodes global*_chr.s3d (playable races + monsters).");
+            ImGui.Text("Decode All: every zone in the EQ install that isn't decoded yet.");
+            ImGui.Text("Globals: decodes global*_chr.s3d (playable races + monsters).");
 
             RenderDeleteGlobalsControls();
         }
@@ -547,70 +564,147 @@ namespace VisualEQ.Views
             }
 
             var ordered = roots.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
-
-            lock (_batchLock)
-            {
-                _batchTotal = ordered.Count;
-                _batchDone = 0;
-                _batchSucceeded = 0;
-                _batchProgress = "";
-            }
-            _status = "";
-            _batchTask = Task.Run(() => RunBatchDecode(eqPath, ordered));
+            var converter = new Converter(eqPath, ConvertedZoneDir);
+            StartBatch("globals", () => ordered, root => DecodeGlobal(converter, root));
         }
 
-        void RunBatchDecode(string eqPath, List<string> roots)
+        // Decodes every zone of the EQ install that isn't decoded yet, one after the other.
+        void BeginDecodeAll()
         {
-            var converter = new Converter(eqPath, ConvertedZoneDir);
-            foreach (var root in roots)
+            var eqPath = Read(_eqPath).Trim();
+            if (string.IsNullOrEmpty(eqPath) || !Directory.Exists(eqPath))
             {
-                lock (_batchLock) _batchProgress = root;
+                _status   = "EverQuest install path is missing or does not exist.";
+                _statusOk = false;
+                return;
+            }
+            if (!Directory.Exists(ConvertedZoneDir))
+            {
+                _status   = $"Output directory '{ConvertedZoneDir}' does not exist.";
+                _statusOk = false;
+                return;
+            }
 
-                // Skip when the output already exists — a rerun of the batch decoder should
-                // be idempotent for anything already on disk. Skipped items count towards
-                // "succeeded" so the final tally reflects the total decoded population,
-                // not just what got (re)written this run.
-                if (File.Exists(Path.Combine(ConvertedZoneDir, $"{root}_oes.zip")))
+            StartBatch("zones", new Converter(eqPath, ConvertedZoneDir).FindUndecodedZones, zone =>
+            {
+                var r = RunDecode(eqPath, zone);
+                if (r.ZoneError != null) return r.ZoneError;
+                if (!r.ZoneSkipped && r.ZoneStatus == ConvertedType.None) return "not decodable";
+                return r.CharacterError != null ? $"characters: {r.CharacterError}" : null;
+            });
+        }
+
+        string DecodeGlobal(Converter converter, string root)
+        {
+            // Skip when the output already exists — a rerun of the batch decoder should be
+            // idempotent for anything already on disk. Skipped items count as succeeded so the
+            // final tally reflects the total decoded population, not just what got (re)written.
+            if (File.Exists(Path.Combine(ConvertedZoneDir, $"{root}_oes.zip"))) return null;
+            return converter.Convert(root) == ConvertedType.None ? "not decodable" : null;
+        }
+
+        // `decode` returns null on success, otherwise what went wrong.
+        void StartBatch(string label, Func<List<string>> list, Func<string, string> decode)
+        {
+            lock (_batchLock)
+            {
+                _batchTotal = 0;
+                _batchDone = 0;
+                _batchSucceeded = 0;
+                _batchFailures.Clear();
+                _batchStop = false;
+                _batchProgress = "listing files";
+            }
+            _batchListed = 0;
+            _batchLabel = label;
+            _status = "";
+            _batchTask = Task.Run(() => RunBatch(list, decode));
+        }
+
+        // Runs on ThreadPool, one item at a time: a decode holds a whole zone in memory.
+        void RunBatch(Func<List<string>> list, Func<string, string> decode)
+        {
+            var names = list();
+            lock (_batchLock) _batchTotal = names.Count;
+
+            foreach (var name in names)
+            {
+                lock (_batchLock)
                 {
-                    lock (_batchLock)
-                    {
-                        _batchSucceeded++;
-                        _batchDone++;
-                    }
-                    continue;
+                    if (_batchStop) return;
+                    _batchProgress = name;
                 }
 
+                string error;
                 try
                 {
-                    var status = converter.Convert(root);
-                    if (status != ConvertedType.None)
-                        lock (_batchLock) _batchSucceeded++;
+                    error = decode(name);
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[BatchDecode] '{root}' failed: {ex.Message}");
+                    error = ex.Message;
+                    Console.WriteLine($"[BatchDecode] '{name}' failed: {ex}");
                 }
-                lock (_batchLock) _batchDone++;
+
+                lock (_batchLock)
+                {
+                    if (error == null) _batchSucceeded++;
+                    else _batchFailures.Add($"{name}: {error}");
+                    _batchDone++;
+                }
             }
-            lock (_batchLock) _batchProgress = "";
         }
 
         void ReapBatchResult()
         {
-            if (_batchTask == null || !_batchTask.IsCompleted) return;
+            if (_batchTask == null) return;
 
             int done, total, ok;
+            List<string> failures;
             lock (_batchLock)
             {
                 done = _batchDone;
                 total = _batchTotal;
                 ok = _batchSucceeded;
+                failures = _batchFailures.ToList();
             }
 
+            // Zones show up in the list, ready to load, as they finish.
+            if (done != _batchListed)
+            {
+                _batchListed = done;
+                _lastScan = DateTime.MinValue;
+            }
+
+            if (!_batchTask.IsCompleted) return;
+
+            var fault = _batchTask.Exception?.GetBaseException();
             _batchTask = null;
-            _status   = $"Global batch decode: {ok}/{total} succeeded.";
-            _statusOk = ok > 0;
-            _lastScan = DateTime.MinValue; // refresh zone list
+
+            if (fault != null)
+            {
+                _status   = $"Decoding {_batchLabel} failed: {fault.Message}";
+                _statusOk = false;
+                return;
+            }
+            if (total == 0)
+            {
+                _status   = $"No {_batchLabel} left to decode in the EQ install path.";
+                _statusOk = true;
+                return;
+            }
+
+            const int maxShown = 8;
+            var lines = new List<string>
+            {
+                done < total
+                    ? $"Stopped: {ok} {_batchLabel} decoded, {total - done} left."
+                    : $"Decoded {ok}/{total} {_batchLabel}."
+            };
+            lines.AddRange(failures.Take(maxShown));
+            if (failures.Count > maxShown) lines.Add($"... and {failures.Count - maxShown} more, see the console.");
+            _status   = string.Join("\n", lines);
+            _statusOk = failures.Count == 0;
         }
 
         void RenderSettingsSection()

@@ -119,7 +119,6 @@ Grouped by area. Sizing hints: **S** = under an hour, **M** = 2–4 h, **L** = d
 
 - **M** — Log deleted files during "Delete decoded globals". Currently `MainMenuWidget.RenderDeleteGlobalsControls` deletes near-empty (`< 1024 bytes`) chr zips silently — audit trail wanted.
 - **M** — Progress bar for individual decodes. Batch decodes show per-file progress; a single decode is a black box. Would need `ConverterCore.Converter.Convert` to accept a progress callback.
-- **S** — "Cancel batch decode" button.
 
 ### Persistence & recovery
 

@@ -42,7 +42,67 @@ namespace VisualEQ.ConverterCore
 
         string OutputZip(string name) => Path.Combine(OutputPath, $"{name}_oes.zip");
 
+        // Where a conversion writes until it is complete. The name doesn't match the
+        // "*_oes.zip" the app looks for, so a half-written zip is never listed or loaded.
+        string PartialZip(string name) => OutputZip(name) + ".partial";
+
+        // Short names of the zones in BasePath that Convert() can turn into a zone and that
+        // miss their zone zip, or their character zip while the client has characters for
+        // them. Opens every .eqg without a zip to tell zones from model archives, so call it
+        // off the render thread.
+        public List<string> FindUndecodedZones()
+        {
+            var names = FindFiles("*_obj.s3d")
+                .Select(fn => fn.Substring(0, fn.Length - "_obj.s3d".Length))
+                // cobaltscar_2_obj.s3d is a second object archive of cobaltscar, not a zone.
+                .Where(name => Exists($"{name}.s3d"))
+                .Concat(FindFiles("*.eqg")
+                    .Select(Path.GetFileNameWithoutExtension)
+                    .Where(name => File.Exists(OutputZip(name)) || IsEqgZone(name)));
+
+            return names
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(name => !File.Exists(OutputZip(name))
+                               || (!File.Exists(OutputZip($"{name}_chr")) && FindFiles($"{name}_chr*.s3d").Count > 0))
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        bool IsEqgZone(string name)
+        {
+            if (Exists($"{name}.zon")) return true;
+            try
+            {
+                using (var eqg = new S3D($"{name}.eqg", File.OpenRead(Filename($"{name}.eqg"))))
+                    return eqg.Contains($"{name}.zon");
+            }
+            catch (Exception ex)
+            {
+                WriteLine($"[Converter] Cannot read '{name}.eqg': {ex.Message}");
+                return false;
+            }
+        }
+
+        // The zip gets its final name only once it is complete: a conversion that fails or is
+        // cut short by closing the app leaves the zone undecoded instead of a broken zip that
+        // every later run would skip as already done.
         public ConvertedType Convert(string name)
+        {
+            var partial = PartialZip(name);
+            try
+            {
+                var type = ConvertToPartial(name);
+                if (type != ConvertedType.None)
+                    File.Move(partial, OutputZip(name), overwrite: true);
+                return type;
+            }
+            finally
+            {
+                if (File.Exists(partial)) File.Delete(partial);
+            }
+        }
+
+        ConvertedType ConvertToPartial(string name)
         {
             if (name.EndsWith("_chr"))
                 return ConvertCharacters(name) ? ConvertedType.Characters : ConvertedType.None;
@@ -80,7 +140,7 @@ namespace VisualEQ.ConverterCore
                 WriteLine("</il>");
             }
 
-            var zn = OutputZip(name);
+            var zn = PartialZip(name);
             if (File.Exists(zn)) File.Delete(zn);
             using (var zip = ZipFile.Open(zn, ZipArchiveMode.Create))
             {
@@ -258,7 +318,7 @@ namespace VisualEQ.ConverterCore
             if (injectionWlds.Count > 0)
                 WriteLine($"[Converter] {name}: injecting {injectionWlds.Count} donor WLD(s) for animation-source lookup");
 
-            var zn = OutputZip(name);
+            var zn = PartialZip(name);
             if (File.Exists(zn)) File.Delete(zn);
             using (var zip = ZipFile.Open(zn, ZipArchiveMode.Create))
             {
@@ -868,7 +928,7 @@ namespace VisualEQ.ConverterCore
                 else
                     return false;
 
-                var zn = OutputZip(name);
+                var zn = PartialZip(name);
                 if (File.Exists(zn)) File.Delete(zn);
                 using (var zip = ZipFile.Open(zn, ZipArchiveMode.Create))
                 {
