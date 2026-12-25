@@ -10,8 +10,10 @@ namespace VisualEQ.EditSystem
     //
     //   Persisted row (Spawn.Id > 0):
     //     Apply  → SpawnManager.Hide + engine/CharacterModels detach + add SpawnDelete
-    //              entry. SpawnPoint parked in SpawnManager.HiddenSpawnPoints for revert.
-    //     Revert → SpawnManager.Restore + engine/CharacterModels re-attach + drop entry.
+    //              entry. SpawnPoint parked in SpawnManager.HiddenSpawnPoints for revert,
+    //              its unsaved change in the SpawnDelete entry.
+    //     Revert → SpawnManager.Restore + engine/CharacterModels re-attach + drop entry +
+    //              put the unsaved change back.
     //
     //   Pending-insert row (Spawn.Id < 0):
     //     Apply  → engine/CharacterModels detach + SpawnManager.SpawnPoints.Remove +
@@ -33,9 +35,10 @@ namespace VisualEQ.EditSystem
 
         // Held for the pending-insert Revert path — must re-add both the scene node and
         // the buffer entry. For persisted rows this is null; revert flows through
-        // SpawnManager.HiddenSpawnPoints instead.
-        readonly SpawnPoint _snapshot;
-        readonly SpawnInsert _pendingInsertSnapshot;
+        // SpawnManager.HiddenSpawnPoints instead. Taken again at every Apply: undoing and
+        // redoing the duplicate makes a new SpawnPoint.
+        SpawnPoint _snapshot;
+        SpawnInsert _pendingInsertSnapshot;
 
         public string Description => WasPendingInsert
             ? $"Deleted new '{DisplayName}' (temp #{SpawnId})"
@@ -63,9 +66,12 @@ namespace VisualEQ.EditSystem
             if (WasPendingInsert)
             {
                 controller.DetachPendingInsertSpawn(sp);
+                _snapshot = sp;
                 var buffer = controller.PendingBuffer;
                 if (buffer != null)
                 {
+                    if (buffer.SpawnInserts.TryGetValue(SpawnId, out var insert))
+                        _pendingInsertSnapshot = insert;
                     buffer.SpawnInserts.Remove(SpawnId);
                     buffer.Spawns.Remove(SpawnId);
                     controller.MarkBufferDirty();
@@ -73,20 +79,7 @@ namespace VisualEQ.EditSystem
                 return;
             }
 
-            controller.HideSpawnFromScene(sp);
-
-            var buf = controller.PendingBuffer;
-            if (buf != null)
-            {
-                buf.SpawnDeletes[SpawnId] = new SpawnDelete
-                {
-                    SpawnId     = SpawnId,
-                    DisplayName = DisplayName,
-                    DeletedAt   = DateTime.UtcNow,
-                };
-                buf.Spawns.Remove(SpawnId);
-                controller.MarkBufferDirty();
-            }
+            Remove(controller, sp, DisplayName);
         }
 
         public void Revert(Controller controller)
@@ -107,13 +100,40 @@ namespace VisualEQ.EditSystem
                 return;
             }
 
-            controller.RestoreSpawnToScene(SpawnId);
-            var buf = controller.PendingBuffer;
-            if (buf != null)
+            BringBack(controller, SpawnId);
+        }
+
+        // Removes an NPC of the database. Its unsaved change waits in the SpawnDelete entry.
+        internal static void Remove(Controller controller, SpawnPoint sp, string displayName)
+        {
+            controller.HideSpawnFromScene(sp);
+
+            var buffer = controller.PendingBuffer;
+            if (buffer == null) return;
+            var id = sp.Record.Spawn.Id;
+            buffer.Spawns.TryGetValue(id, out var edit);
+            buffer.Spawns.Remove(id);
+            buffer.SpawnDeletes[id] = new SpawnDelete
             {
-                buf.SpawnDeletes.Remove(SpawnId);
-                controller.MarkBufferDirty();
-            }
+                SpawnId     = id,
+                DisplayName = displayName,
+                DeletedAt   = DateTime.UtcNow,
+                UnsavedEdit = edit,
+            };
+            controller.MarkBufferDirty();
+        }
+
+        // The opposite: the NPC is back exactly as it was, with its unsaved change. Every way to
+        // bring one back goes through here.
+        internal static void BringBack(Controller controller, int spawnId)
+        {
+            controller.RestoreSpawnToScene(spawnId);
+
+            var buffer = controller.PendingBuffer;
+            if (buffer == null || !buffer.SpawnDeletes.TryGetValue(spawnId, out var delete)) return;
+            buffer.SpawnDeletes.Remove(spawnId);
+            if (delete.UnsavedEdit != null) buffer.Spawns[spawnId] = delete.UnsavedEdit;
+            controller.MarkBufferDirty();
         }
 
         // Undo-history label uses the focused NPC (what the user actually saw when
@@ -148,35 +168,13 @@ namespace VisualEQ.EditSystem
             Timestamp   = DateTime.UtcNow;
         }
 
-        public void Apply(Controller controller)
-        {
-            controller.RestoreSpawnToScene(SpawnId);
-            var buffer = controller.PendingBuffer;
-            if (buffer != null)
-            {
-                buffer.SpawnDeletes.Remove(SpawnId);
-                controller.MarkBufferDirty();
-            }
-        }
+        public void Apply(Controller controller) => SpawnDeleteAction.BringBack(controller, SpawnId);
 
         public void Revert(Controller controller)
         {
             var sp = controller.SpawnManager.SpawnPoints
                 .FirstOrDefault(p => p.Record.Spawn.Id == SpawnId);
-            if (sp == null) return;
-
-            controller.HideSpawnFromScene(sp);
-            var buffer = controller.PendingBuffer;
-            if (buffer != null)
-            {
-                buffer.SpawnDeletes[SpawnId] = new SpawnDelete
-                {
-                    SpawnId     = SpawnId,
-                    DisplayName = DisplayName,
-                    DeletedAt   = DateTime.UtcNow,
-                };
-                controller.MarkBufferDirty();
-            }
+            if (sp != null) SpawnDeleteAction.Remove(controller, sp, DisplayName);
         }
     }
 

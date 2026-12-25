@@ -345,7 +345,7 @@ namespace VisualEQ.EditSystem
             ToZoneId     = src.ToZoneId,
         };
 
-        static ZonePointInsert ToInsert(TrilogyZonePoint row) => new ZonePointInsert
+        internal static ZonePointInsert ToInsert(TrilogyZonePoint row) => new ZonePointInsert
         {
             TempId       = row.Id,
             Zone         = row.Zone,
@@ -372,13 +372,12 @@ namespace VisualEQ.EditSystem
 
     // Removes a zone_point. Handles both persisted rows (adds to buffer.ZonePointDeletes
     // for eventual DB DELETE) and pending-insert rows (just drops the ZonePointInsert
-    // entry — no DB touch needed). Revert restores the ZonePoint from a captured snapshot
-    // so field values survive undo intact.
+    // entry — no DB touch needed). Revert gets the same ZonePoint back from the manager,
+    // so its unsaved change and its Original* values survive undo.
     public sealed class ZonePointDeleteAction : IEditAction
     {
         public int ZonePointId { get; }
         public bool WasPendingInsert { get; }
-        public TrilogyZonePoint Snapshot { get; }
         public string DisplayName { get; }
         public DateTime Timestamp { get; }
 
@@ -389,7 +388,6 @@ namespace VisualEQ.EditSystem
         {
             ZonePointId      = zp.Row.Id;
             WasPendingInsert = zp.IsPendingInsert;
-            Snapshot         = ZonePointInsertAction_CloneRow(zp.Row);
             DisplayName      = zp.Row.TargetZone ?? "?";
             Timestamp        = DateTime.UtcNow;
         }
@@ -407,7 +405,8 @@ namespace VisualEQ.EditSystem
             else
             {
                 buffer.ZonePointDeletes.Add(ZonePointId);
-                // Drop any prior field-edit entry for this id — the row is going away.
+                // Drop any prior field-edit entry for this id — the row is going away. The
+                // ZonePoint itself still knows what was changed.
                 buffer.ZonePoints.Remove(ZonePointId);
             }
             controller.MarkBufferDirty();
@@ -415,53 +414,24 @@ namespace VisualEQ.EditSystem
 
         public void Revert(Controller controller)
         {
-            if (controller.ZonePointManager.ZonePoints.Any(z => z.Row.Id == ZonePointId)) return;
-
-            var row = ZonePointInsertAction_CloneRow(Snapshot);
-            var zp = new ZonePoint(row);
-            controller.ZonePointManager.Add(zp);
+            var zp = controller.ZonePointManager.BringBack(ZonePointId);
+            if (zp == null) return;
 
             var buffer = controller.PendingBuffer;
             if (buffer == null) return;
 
             if (WasPendingInsert)
             {
-                buffer.ZonePointInserts[ZonePointId] = new ZonePointInsert
-                {
-                    TempId       = row.Id,
-                    Zone         = row.Zone,
-                    X            = row.X, Y = row.Y, Z = row.Z, Heading = row.Heading,
-                    TargetZone   = row.TargetZone,
-                    TargetX      = row.TargetX, TargetY = row.TargetY, TargetZ = row.TargetZ,
-                    Zrange       = row.Zrange, MaxZDiff = row.MaxZDiff,
-                    UseNewZoning = row.UseNewZoning,
-                    MinVert      = row.MinVert, MaxVert = row.MaxVert, CenterPoint = row.CenterPoint,
-                    KeepX        = row.KeepX, KeepY = row.KeepY, KeepZ = row.KeepZ,
-                    CreatedAt    = DateTime.UtcNow,
-                };
+                buffer.ZonePointInserts[ZonePointId] = ZonePointInsertAction.ToInsert(zp.Row);
+                controller.MarkBufferDirty();
             }
             else
             {
                 buffer.ZonePointDeletes.Remove(ZonePointId);
+                // Lists what was changed and not saved again, or nothing for an unchanged line.
+                ZonePointActionHelpers.SyncBufferForCurrentState(controller, zp);
             }
-            controller.MarkBufferDirty();
         }
-
-        // Duplicate of ZonePointInsertAction.CloneRow — kept file-local to avoid making it
-        // public; a follow-up refactor can extract if a third callsite appears.
-        static TrilogyZonePoint ZonePointInsertAction_CloneRow(TrilogyZonePoint src) => new TrilogyZonePoint
-        {
-            Id           = src.Id,
-            Zone         = src.Zone,
-            X            = src.X, Y = src.Y, Z = src.Z, Heading = src.Heading,
-            TargetZone   = src.TargetZone,
-            TargetX      = src.TargetX, TargetY = src.TargetY, TargetZ = src.TargetZ,
-            Zrange       = src.Zrange, MaxZDiff = src.MaxZDiff,
-            UseNewZoning = src.UseNewZoning,
-            MinVert      = src.MinVert, MaxVert = src.MaxVert, CenterPoint = src.CenterPoint,
-            KeepX        = src.KeepX, KeepY = src.KeepY, KeepZ = src.KeepZ,
-            ToZoneId     = src.ToZoneId,
-        };
     }
 
     // Shared helpers used by every ZonePoint*Action to keep buffer-entry seeding and the
