@@ -66,13 +66,18 @@ namespace VisualEQ.ConverterCore
 
         readonly Lazy<IReadOnlyList<Wld>> LazyWlds;
         readonly Lazy<IReadOnlyList<Wld>> LazyDonors;
+        readonly Lazy<IReadOnlyList<Wld>> LazyArmor;
 
         // `donors` hold the animations that these files' models may lack. Looked up when first
-        // needed, because donors have donors too: each other.
-        public CharacterArchive(string name, IEnumerable<string> paths, Func<IEnumerable<CharacterArchive>> donors)
+        // needed, because donors have donors too: each other. `armor` holds more armor for the
+        // player races, see Converter.ArmorNames.
+        public CharacterArchive(
+            string name, IEnumerable<string> paths,
+            Func<IEnumerable<CharacterArchive>> donors, Func<IEnumerable<CharacterArchive>> armor)
         {
             Name = name;
             LazyDonors = new Lazy<IReadOnlyList<Wld>>(() => donors().SelectMany(x => x.Wlds).ToList());
+            LazyArmor = new Lazy<IReadOnlyList<Wld>>(() => armor().SelectMany(x => x.Wlds).ToList());
             var files = paths.ToList();
             LazyWlds = new Lazy<IReadOnlyList<Wld>>(() => files
                 .Select(path => new S3D(path))
@@ -82,6 +87,7 @@ namespace VisualEQ.ConverterCore
 
         public IReadOnlyList<Wld> Wlds => LazyWlds.Value;
         public IReadOnlyList<Wld> Donors => LazyDonors.Value;
+        public IReadOnlyList<Wld> Armor => LazyArmor.Value;
 
         public IEnumerable<(Wld Wld, string Name, Fragment14 Actor)> Actors() =>
             Wlds.SelectMany(wld => wld.GetFragments<Fragment14>().Select(x => (wld, x.Name, x.Fragment)));

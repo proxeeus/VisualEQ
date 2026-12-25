@@ -3091,7 +3091,8 @@ namespace VisualEQ.Views
         {
             _view.Controller.RecordAction(
                 new VisualEQ.EditSystem.NpcFieldEditAction(npcId, field, from, to, display));
-            if (IsNpcVisualField(field) && _displayedNpc != null && _displayedNpc.Id == npcId)
+            // The class counts too: only a monk wears armor number 23. It gets no camera flight.
+            if ((IsNpcVisualField(field) || field == "class") && _displayedNpc != null && _displayedNpc.Id == npcId)
             {
                 _view.Controller.RefreshNpcVisualForNpc(npcId, _displayedNpc);
             }
@@ -3122,16 +3123,13 @@ namespace VisualEQ.Views
             var hint  = FramingHintForField(field);
             var pos   = sp.Model.Position;
             var scale = System.Math.Max(0.1f, sp.Model.Scale);
-            // Use the race-specific authored mesh height so halflings/dwarves (mesh
-            // authored at 4 units) don't get framed above their heads. Fall back to 6
-            // when we don't have the effective NpcTypeFull (shouldn't happen — this is
-            // called from field widgets that always have _displayedNpc — but guard just
-            // in case).
-            var meshHeight = _displayedNpc != null
-                ? VisualEQ.SpawnSystem.SpawnManager.MeshHeightForRace(_displayedNpc.Race)
-                : 6f;
-            var head  = pos + new Vector3(0, 0, meshHeight * scale);
-            var torso = pos + new Vector3(0, 0, (meshHeight * 2f / 3f) * scale);
+            // Where the model is drawn, like the nameplates: its origin is not at its feet.
+            var mesh  = sp.Model.Model;
+            var minZ  = mesh?.AuthoredMinZ ?? 0f;
+            var meshHeight = mesh?.AuthoredHeight ?? 6f;
+            var feet  = pos + new Vector3(0, 0, minZ * scale + sp.Model.RenderZBias);
+            var head  = feet + new Vector3(0, 0, meshHeight * 0.9f * scale);
+            var torso = feet + new Vector3(0, 0, meshHeight * 0.55f * scale);
 
             Vector3 target;
             float distance;

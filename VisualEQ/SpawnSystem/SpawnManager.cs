@@ -15,42 +15,10 @@ namespace VisualEQ.SpawnSystem
         // guess for the user's schema — expect to negate or add π/2 if things face wrong.
         const float HeadingFullCircle = 512f;
 
-        // Per-race authored mesh height in EQ "world units". `npc_types.size` divided
-        // by this yields the render scale — most humanoids/creatures use 6.
-        // Dwarves (DWM) and halflings (HOM) share the DWM anim-source and are
-        // authored to a shorter absolute height, so `size/6` under-scales them.
-        // Halas / Grobb / Oggok / Kaladim / Coldain citizens use city-specific
-        // codes with the same physique, so they use the same divisors as their
-        // ancestor race.
-        //
-        // Public so the sidebar's camera-framing code can compute head/torso
-        // world offsets that match the actual rendered mesh height (a halfling's
-        // head sits at pos + 4*scale, not pos + 6*scale — hardcoding 6 leaves
-        // the camera pointing above the head for short-mesh races).
-        public static float MeshHeightForRace(int race) => MeshAuthoredHeightForRace(race);
-
-        static float MeshAuthoredHeightForRace(int race)
-        {
-            switch (race)
-            {
-                case 8:                             // Dwarf
-                case 11:                            // Halfling (HOM — short-mesh code)
-                case 81:                            // Rivervale Citizen (RIM/RIF, halfling stock)
-                case 94:                            // Kaladim Citizen (KAM/KAF, dwarf stock)
-                case 183:                           // Coldain (COM/COF, dwarf stock)
-                    return 4f;
-                default:
-                    return 6f;
-            }
-        }
-
-        // Scale = npc.Size / per-race divisor. Purely visual — DB.size is calibrated
-        // for this formula, don't touch. Overloads exist for NpcType (spawn load) and
-        // NpcTypeFull (mid-load model swap on edit).
         static float ComputeScale(VisualEQ.Database.Models.NpcType npc) =>
-            npc == null || npc.Size <= 0f ? 1f : npc.Size / MeshAuthoredHeightForRace(npc.Race);
+            npc == null ? 1f : NpcLook.Scale(npc.Race, npc.Size);
         static float ComputeScale(VisualEQ.Database.Models.NpcTypeFull npc) =>
-            npc == null || npc.Size <= 0f ? 1f : npc.Size / MeshAuthoredHeightForRace(npc.Race);
+            npc == null ? 1f : NpcLook.Scale(npc.Race, npc.Size);
 
         // Foot-align render bias. `spawn.z` is not a reliable ground reference —
         // varies per-NPC (some placed at belly, some at feet, some floating).
@@ -258,7 +226,7 @@ namespace VisualEQ.SpawnSystem
 
             if (npc != null)
                 (aniModel, triedCodes) = LoadModel(
-                    npc.Race, npc.Gender, npc.Texture, npc.HelmTexture, npc.Face, record.Spawn,
+                    npc.Race, npc.Gender, new NpcLook(npc.Race, npc.Class, npc.Texture, npc.HelmTexture, npc.Face), record.Spawn,
                     modelCache, availableModels, zoneName);
 
             if (aniModel == null)
@@ -383,7 +351,7 @@ namespace VisualEQ.SpawnSystem
         // Finds and loads the model an NPC looks like, sitting if its spawn point says so. The
         // model is null when no client file has one for the race. GL thread only.
         (AniModel Model, List<string> TriedCodes) LoadModel(
-            int race, int gender, int texture, int helmTexture, int face,
+            int race, int gender, NpcLook look,
             Spawn2 spawn,
             Dictionary<string, AniModel> modelCache,
             Dictionary<string, string> availableModels,
@@ -394,17 +362,17 @@ namespace VisualEQ.SpawnSystem
             if (code == null) return (null, triedCodes);
 
             var seated = spawn.Animation == SittingAppearance;
-            var cacheKey = $"{code}#{texture}#{helmTexture}#{face}#{seated}";
+            var cacheKey = $"{code}#{look}#{seated}";
             if (!modelCache.TryGetValue(cacheKey, out var model))
             {
                 try
                 {
                     modelCache[cacheKey] = model = Loader.LoadCharacter(
-                        Assets, availableModels[code], code, seated, texture, helmTexture, face);
+                        Assets, availableModels[code], code, seated, look);
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[SpawnManager] Failed to load '{code}' (t={texture} h={helmTexture} f={face}): {ex.Message}");
+                    Console.WriteLine($"[SpawnManager] Failed to load '{code}' ({look}): {ex.Message}");
                 }
             }
             return (model, triedCodes);
@@ -414,7 +382,7 @@ namespace VisualEQ.SpawnSystem
         static float AnimationOffsetFor(Spawn2 spawn) => Math.Abs(spawn.Id % 97) * 0.13f;
 
         // Rebuild the AniModelInstance backing a SpawnPoint after a visual-affecting edit
-        // (race / gender / size / texture / helm / face). Re-runs the same resolution
+        // (race / gender / class / size / texture / helm / face). Re-runs the same resolution
         // pipeline used at load time — RaceModelMapper.ResolveCandidates → availableModels
         // filter → modelCache lookup or Loader.LoadCharacter — and swaps the whole
         // AniModelInstance on the SpawnPoint (position, rotation, and now-recomputed scale
@@ -443,7 +411,7 @@ namespace VisualEQ.SpawnSystem
 
             // Re-resolve chr code from the (possibly-changed) race + gender.
             var (newAniModel, _) = LoadModel(
-                effective.Race, effective.Gender, effective.Texture, effective.HelmTexture, effective.Face, sp.Record.Spawn,
+                effective.Race, effective.Gender, new NpcLook(effective.Race, effective.Class, effective.Texture, effective.HelmTexture, effective.Face), sp.Record.Spawn,
                 modelCache, availableModels, zoneName);
             bool isPlaceholder = false;
 

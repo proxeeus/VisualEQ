@@ -9,6 +9,7 @@ using VisualEQ.Common;
 using VisualEQ.ConverterCore;
 using VisualEQ.Engine;
 using VisualEQ.Materials;
+using VisualEQ.SpawnSystem;
 using static System.Console;
 using Mesh = VisualEQ.Engine.Mesh;
 
@@ -158,20 +159,13 @@ namespace VisualEQ
         // Loads a character model with one animation: standing idle, or sitting when `seated` and
         // the model can sit. GL thread only.
         //
-        // `textureIndex` (npc.Texture): armor tier — chars 5-6 of the material name.
-        // `helmTextureIndex` (npc.HelmTexture): helmet variant — selects which HE-region
-        //   Fragment36 mesh renders. Uses the OESMeshGroups chunk emitted by the converter.
-        // `faceIndex` (npc.Face): face variant — char 7 of the material name (HUMHE0001 →
-        //   HUMHE0011 for face 1).
-        //
-        // Missing variants fall back silently to the base texture so races that don't ship the
-        // requested combo just render their default look.
-        internal static AniModel LoadCharacter(ClientAssets assets, string archive, string name, bool seated = false, int textureIndex = 0, int helmTextureIndex = 0, int faceIndex = 0)
+        // `look` picks the armor, robe, helmet and face. What the client's files don't have stays as
+        // it is on the bare model, like in the client.
+        internal static AniModel LoadCharacter(ClientAssets assets, string archive, string name, bool seated = false, NpcLook look = default)
         {
             var model = assets.GetCharacter(archive, name, seated)
                 ?? throw new InvalidDataException($"'{name}' in {archive} is damaged");
             var oams = model.Find<OESAnimatedMesh>().ToList();
-            var materials = FromSkin(model.Find<OESSkin>().First(), assets, textureIndex, faceIndex, oams.Count);
 
             // One set with a buffer per mesh, or none: then each mesh holds its own bind pose.
             var animation = model.Find<OESAnimationSet>().FirstOrDefault();
@@ -185,7 +179,7 @@ namespace VisualEQ
             //   Group 1 → base head + hair
             //   Group N ≥ 2 → helmet variant N - 1
             //
-            // If any secondary helmet group matches helmTextureIndex, render that
+            // If any secondary helmet group matches look.Helm, render that
             // secondary and hide the base head (LANTERN's HandleMainMeshes hides
             // the last main mesh when a helmet is active). Otherwise fall back to
             // rendering the base head — races whose helmet variants aren't in
@@ -193,21 +187,35 @@ namespace VisualEQ
             // outside f10.Meshes) still show a head for helmTexture > 0.
             var mgrp = model.Find<OESMeshGroups>().FirstOrDefault();
             var groups = mgrp?.Groups ?? System.Array.Empty<uint>();
-            var wantedHelmetGroup = (uint)(helmTextureIndex + 1); // helmTexture=1 → group 2
-            var hasHelmetForRequest = helmTextureIndex > 0 && groups.Any(g => g == wantedHelmetGroup);
+            var wantedHelmetGroup = (uint)(look.Helm + 1); // helm 1 → group 2
+            var hasHelmetForRequest = look.Helm > 0 && groups.Any(g => g == wantedHelmetGroup);
+            // Only humans, erudites, high elves, dark elves, gnomes and iksar have a body in a robe.
+            var robed = look.Robe > 0 && groups.Contains(OESMeshGroups.Robe);
             bool ShouldRender(int meshIdx)
             {
-                var g = meshIdx < groups.Length ? groups[meshIdx] : 0u;
-                if (g == 0) return true;
-                if (g == 1) return !hasHelmetForRequest; // base head unless a helmet replaces it
-                return g == wantedHelmetGroup;
+                switch (Group(meshIdx))
+                {
+                    case OESMeshGroups.Body: return !robed;
+                    case OESMeshGroups.Robe: return robed;
+                    case OESMeshGroups.Always: return true;
+                    case OESMeshGroups.Head: return !hasHelmetForRequest; // unless a helmet replaces it
+                    default: return Group(meshIdx) == wantedHelmetGroup;
+                }
             }
+            uint Group(int meshIdx) => meshIdx < groups.Length ? groups[meshIdx] : OESMeshGroups.Body;
+            bool IsHelmet(int meshIdx) => Group(meshIdx) > OESMeshGroups.Head && Group(meshIdx) < OESMeshGroups.Robe;
+
+            var skin = model.Find<OESSkin>().First().Find<OESMaterial>().ToList();
+            var byName = new Dictionary<string, OESMaterial>(StringComparer.OrdinalIgnoreCase);
+            foreach (var mat in skin)
+                if (NameOf(mat) is string materialName && !byName.ContainsKey(materialName)) byName[materialName] = mat;
+
+            Material MaterialFor(int meshIdx) => ToMaterial(Dress(skin[meshIdx], byName, name, look, robed), assets);
 
             // Bounds of the first frame. The bind pose would give the wrong Z for dragons — their
             // bind has legs way down (MinZ ≈ -7) but P01 tucks the body up (MinZ ≈ -3), so
             // foot-aligning to bind's MinZ leaves the rendered mesh floating above ground.
-            // Group 0 (always render) + group 1 (base head) only. Skip helmet
-            // variants (group ≥ 2) — they don't affect ground contact.
+            // Helmets don't count: they don't affect ground contact.
             float minX = float.MaxValue, maxX = float.MinValue;
             float minY = float.MaxValue, maxY = float.MinValue;
             float minZ = float.MaxValue, maxZ = float.MinValue;
@@ -219,8 +227,7 @@ namespace VisualEQ
                     _meshGeometryCache[geomKey] = geom = new MeshGeometry(
                         oam.IndexBuffer.ToArray(),
                         new[] { (animodel.Animation, animation?.Speed ?? 1f, buffers[i].VertexBuffers) });
-                var g = i < groups.Length ? groups[i] : 0u;
-                if (g == 0 || g == 1)
+                if (!IsHelmet(i))
                 {
                     var buf = buffers[i].VertexBuffers[0];
                     for (int v = 0; v < buf.Count; v += 8)
@@ -233,7 +240,7 @@ namespace VisualEQ
                         if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
                     }
                 }
-                animodel.Add(new AnimatedMesh(materials[i], geom));
+                animodel.Add(new AnimatedMesh(MaterialFor(i), geom));
             });
             if (minZ < float.MaxValue)
             {
@@ -245,133 +252,69 @@ namespace VisualEQ
             return animodel;
         }
 
-        // Parses a chr texture filename per LANTERN's MaterialList.ParseCharacterSkin
-        // (LanternExtractor/EQ/Wld/Fragments/MaterialList.cs:122). The classic EQ base
-        // material name is exactly 9 characters:
-        //   chars 0-2 : race code   ("FPM", "HUM", "DAM")
-        //   chars 3-4 : body region ("CH", "LG", "HE", "FT", "UA", "HN", "FA")
-        //   chars 5-6 : SKIN VARIANT (00 = default cloth, 01 = leather, 02 = chain, ...)
-        //   chars 7-8 : region sub-part (01, 02, 03 — different mesh pieces of same body region)
-        //
-        // Slot key groups meshes that share a texture slot across variants:
-        //   race + region + sub-part → e.g. "FPMCH01" (Freeport chest sub-part 01)
-        // Alt skin swap looks for the same slot at a DIFFERENT variant, so
-        //   FPMCH0001 (variant 00, slot FPMCH01) can be swapped with FPMCH0101
-        //   (variant 01, slot FPMCH01) but NOT with FPMCH0002 (variant 00, slot FPMCH02).
-        //
-        // The previous bug: parsed the last 4 digits as "variant" and swapped
-        // FPMCH0001 with FPMCH0002 — different sub-parts of the same variant, so the
-        // swap put the wrong mesh piece's texture on the wrong geometry (garbled UVs).
-        static (string SlotKey, int Variant) ParseTextureFilename(string filename)
+        static string NameOf(OESMaterial material) => material.Find<OESMaterialName>().FirstOrDefault()?.Name;
+
+        // The parts of the body that armor covers (0x40798e). Not HE: a player race's head changes
+        // with the helmet and the face only.
+        static readonly string[] ArmorParts = { "CH", "UA", "FA", "HN", "LG", "FT" };
+
+        // The material the client puts in the place of `original` when a spawn is dressed, or
+        // `original` itself when its files don't have that one. A name has 9 characters:
+        //   DAM CH 19 01 = model, part of the body, armor number, piece of that part
+        // On the head, the third digit is the face: HUMHE0031 is face 3.
+        static OESMaterial Dress(OESMaterial original, IReadOnlyDictionary<string, OESMaterial> byName, string model, NpcLook look, bool robed)
         {
-            var nameNoExt = Path.GetFileNameWithoutExtension(filename);
-            var baseName = nameNoExt;
-            var dash = baseName.IndexOf('-');
-            if (dash > 0) baseName = baseName.Substring(0, dash);
-            if (baseName.Length != 9) return (null, 0);
-            var race    = baseName.Substring(0, 3);
-            var region  = baseName.Substring(3, 2);
-            var variant = baseName.Substring(5, 2);
-            var subpart = baseName.Substring(7, 2);
-            if (!int.TryParse(variant, out var v)) return (null, 0);
-            return (race + region + subpart, v);
+            var name = NameOf(original);
+            OESMaterial Named(string wanted) => byName.TryGetValue(wanted, out var found) ? found : null;
+
+            // Robes: CLK0401 is piece 1 of robe 4, and CLKERM06 a piece 6 (0x406c37).
+            if (robed && name != null && name.Length >= 7 && name.StartsWith("CLK", StringComparison.OrdinalIgnoreCase))
+                return Named($"CLK{look.Robe:00}{name.Substring(name.Length - 2)}") ?? original;
+
+            if (name == null || name.Length != 9 || !name.StartsWith(model, StringComparison.OrdinalIgnoreCase)) return original;
+            var part = name.Substring(3, 2).ToUpperInvariant();
+            var piece = name.Substring(7, 2);
+
+            // 0x406edc
+            if (part == "HE" && look.Face > 0 && name.Substring(5, 2) == "00" && (piece == "01" || piece == "02")
+                && Named($"{name.Substring(0, 5)}00{look.Face}{piece[1]}") is OESMaterial face)
+                return face;
+
+            if (look.Armor > 0 && (!look.WearsArmor || ArmorParts.Contains(part)))
+                return Named($"{name.Substring(0, 5)}{look.Armor:00}{piece}") ?? original;
+            return original;
         }
 
-        // `materialsToBuild` caps how many Material objects (with GL texture uploads)
-        // are actually built. Character skins carry many extra OESMaterials the
-        // converter emits for variant/face lookup — we don't want to allocate GL
-        // textures for those. -1 = build every material (used by zone/object skins).
-        static List<Material> FromSkin(OESSkin skin, ClientAssets assets, int textureIndex = 0, int faceIndex = 0, int materialsToBuild = -1)
+        static List<Material> FromSkin(OESSkin skin, ClientAssets assets) =>
+            skin.Find<OESMaterial>().Select(mat => ToMaterial(mat, assets)).ToList();
+
+        static Material ToMaterial(OESMaterial mat, ClientAssets assets)
         {
-            // Build 9-char basename → texture name lookup. All alt materials the
-            // converter extracted (skin variants + face variants) show up here. Look-up
-            // is by exact combined-transform basename computed per original.
-            Dictionary<string, string> byBaseName = null;
-            if (textureIndex > 0 || faceIndex > 0)
+            var effect = mat.Find<OESEffect>().FirstOrDefault();
+            effect = effect ?? new OESEffect("default");
+
+            var textures = mat.Find<OESTexture>().Select(x => GetOrUploadTexture(assets, x.Filename)).ToArray();
+
+            switch (effect.Name)
             {
-                byBaseName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var m in skin.Find<OESMaterial>())
-                {
-                    foreach (var t in m.Find<OESTexture>())
-                    {
-                        var fn = Path.GetFileNameWithoutExtension(t.Filename);
-                        var dash = fn.IndexOf('-');
-                        if (dash > 0) fn = fn.Substring(0, dash);
-                        if (fn.Length != 9) continue;
-                        if (!byBaseName.ContainsKey(fn)) byBaseName[fn] = t.Filename;
-                    }
-                }
+                case "default":
+                case "animated":
+                    var aniSpeed = effect.Name == "animated" ? (uint)effect["speed"] / 1000f : 0;
+                    if (mat.Transparent)
+                        return mat.AlphaMask
+                            ? (Material)new ForwardDiffuseMaskedMaterial(textures, aniSpeed)
+                            : new ForwardDiffuseMaterial(textures, aniSpeed);
+                    else
+                        return mat.AlphaMask
+                            ? (Material)new DeferredDiffuseMaskedMaterial(textures, aniSpeed)
+                            : new DeferredDiffuseMaterial(textures, aniSpeed);
+                case "diffuse+normal":
+                    return new DeferredDiffuseNormalMaterial(textures);
+                case "fire":
+                    return new FireMaterial();
+                default:
+                    throw new NotImplementedException($"Unknown OESEffect name: {effect.Name}");
             }
-
-            // For an original texture "HUMHE0001" applies both transforms per LANTERN:
-            //   armor tier (npc.Texture): replace chars 5-6 with textureIndex.ToString("00")
-            //   face      (npc.Face):    replace char 7 with faceIndex.ToString()[0]
-            // Falls back progressively to just skin, just face, or the original if the
-            // combined variant isn't there.
-            string PickVariantFilename(string original)
-            {
-                if (byBaseName == null) return original;
-                var origBase = Path.GetFileNameWithoutExtension(original);
-                var dash = origBase.IndexOf('-');
-                if (dash > 0) origBase = origBase.Substring(0, dash);
-                if (origBase.Length != 9) return original;
-                var race         = origBase.Substring(0, 3);
-                var region       = origBase.Substring(3, 2);
-                var origVariant  = origBase.Substring(5, 2);
-                var origSubPart  = origBase.Substring(7, 2); // e.g. "01"
-                var origSubTens  = origSubPart[0];
-                var origSubOnes  = origSubPart[1];
-
-                var newVariant = textureIndex > 0 ? textureIndex.ToString("00") : origVariant;
-                var newSubTens = faceIndex > 0 ? faceIndex.ToString()[0] : origSubTens;
-
-                string TryName(string variant, char subTens)
-                {
-                    var candidate = race + region + variant + subTens + origSubOnes;
-                    return byBaseName.TryGetValue(candidate, out var full) ? full : null;
-                }
-
-                // Combined skin+face first, then just skin, then just face, then original.
-                return TryName(newVariant,  newSubTens)
-                    ?? TryName(newVariant,  origSubTens)
-                    ?? TryName(origVariant, newSubTens)
-                    ?? original;
-            }
-
-            var allMats = skin.Find<OESMaterial>().ToList();
-            var effectiveCount = materialsToBuild < 0 ? allMats.Count : System.Math.Min(materialsToBuild, allMats.Count);
-            return allMats.Take(effectiveCount).Select(mat =>
-            {
-                var effect = mat.Find<OESEffect>().FirstOrDefault();
-                effect = effect ?? new OESEffect("default");
-
-                var textures = mat.Find<OESTexture>().Select(x =>
-                {
-                    var loadFilename = PickVariantFilename(x.Filename);
-                    return GetOrUploadTexture(assets, loadFilename);
-                }).ToArray();
-
-                switch (effect.Name)
-                {
-                    case "default":
-                    case "animated":
-                        var aniSpeed = effect.Name == "animated" ? (uint)effect["speed"] / 1000f : 0;
-                        if (mat.Transparent)
-                            return mat.AlphaMask
-                                ? (Material)new ForwardDiffuseMaskedMaterial(textures, aniSpeed)
-                                : new ForwardDiffuseMaterial(textures, aniSpeed);
-                        else
-                            return mat.AlphaMask
-                                ? (Material)new DeferredDiffuseMaskedMaterial(textures, aniSpeed)
-                                : new DeferredDiffuseMaterial(textures, aniSpeed);
-                    case "diffuse+normal":
-                        return new DeferredDiffuseNormalMaterial(textures);
-                    case "fire":
-                        return new FireMaterial();
-                    default:
-                        throw new NotImplementedException($"Unknown OESEffect name: {effect.Name}");
-                }
-            }).ToList();
         }
     }
 }

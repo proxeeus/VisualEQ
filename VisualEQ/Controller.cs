@@ -1169,7 +1169,7 @@ namespace VisualEQ
 
         // Apply a NpcEdit's CurrentValues to the load-time NpcType stored on
         // SpawnRecord.Entries[].Npc. Only handles fields NpcType actually carries —
-        // race/gender/size/texture/helmtexture/face — since those are what
+        // race/gender/class/size/texture/helmtexture/face — since those are what
         // SpawnManager.LoadFromRecords consults for model resolution on the next
         // zone reload. Other edited fields (STR/HP/etc.) aren't on NpcType and are
         // re-fetched from DB whenever GetZoneSpawnsFullAsync runs (which happens
@@ -1187,6 +1187,10 @@ namespace VisualEQ
                     case "gender":
                         if (int.TryParse(kv.Value, System.Globalization.NumberStyles.Integer,
                                          System.Globalization.CultureInfo.InvariantCulture, out var g)) npc.Gender = g;
+                        break;
+                    case "class":
+                        if (int.TryParse(kv.Value, System.Globalization.NumberStyles.Integer,
+                                         System.Globalization.CultureInfo.InvariantCulture, out var c)) npc.Class = c;
                         break;
                     case "size":
                         if (float.TryParse(kv.Value, System.Globalization.NumberStyles.Float,
@@ -1265,7 +1269,7 @@ namespace VisualEQ
 
         // Wrap a light DB-baseline NpcType (carried on SpawnRecord.Entries) into the
         // minimal NpcTypeFull that SpawnManager.RebuildInstanceForNpc consumes. Only
-        // the fields that affect the rendered mesh matter (race / gender / size /
+        // the fields that affect the rendered mesh matter (race / gender / class / size /
         // texture / helm / face); everything else defaults to zero and is unread.
         static Database.Models.NpcTypeFull NpcTypeToMinimalFull(Database.Models.NpcType n) =>
             new Database.Models.NpcTypeFull
@@ -1273,6 +1277,7 @@ namespace VisualEQ
                 Id          = n.Id,
                 Race        = n.Race,
                 Gender      = n.Gender,
+                Class       = n.Class,
                 Size        = n.Size,
                 Texture     = n.Texture,
                 HelmTexture = n.HelmTexture,
@@ -1322,7 +1327,11 @@ namespace VisualEQ
             var sp = SpawnManager.Selected;
             if (sp == null) return;
 
-            const float PreferredDistance = 20f;
+            // From far enough to see all of it: a dragon is many times wider than a human.
+            var mesh = sp.Model.Model;
+            var widest = mesh == null ? 0f : Math.Max(mesh.AuthoredHeight,
+                Math.Max(mesh.AuthoredMaxX - mesh.AuthoredMinX, mesh.AuthoredMaxY - mesh.AuthoredMinY));
+            var preferredDistance = Math.Max(20f, widest * sp.Model.Scale * 1.2f);
             const float MinDistance = 5f;
             const float HeadHeight = 6f;
             const float CastHeight = 3f;
@@ -1331,7 +1340,7 @@ namespace VisualEQ
             var basePos = sp.Model.Position;
             var forward = Vector3.Normalize(Vector3.Transform(new Vector3(0, 1, 0), sp.Model.Rotation));
 
-            var distance = PreferredDistance;
+            var distance = preferredDistance;
             if (Collider != null)
             {
                 var castOrigin = basePos + new Vector3(0, 0, CastHeight);
@@ -1339,7 +1348,7 @@ namespace VisualEQ
                 if (hit.HasValue)
                 {
                     var hitDist = (hit.Value.Item2 - castOrigin).Length();
-                    if (hitDist < PreferredDistance)
+                    if (hitDist < preferredDistance)
                         distance = Math.Max(hitDist - WallPadding, MinDistance);
                 }
             }
@@ -3171,13 +3180,13 @@ namespace VisualEQ
             // Use the actual rendered bounds (matches ModelSelector picker's cylinder).
             // AuthoredMinZ/MaxZ are per-model from the idle animation; RenderZBias is
             // the ground-alignment lift that isn't reflected in Position. Falling back
-            // to the per-race table when bounds aren't computed (older cached models).
+            // to a human's height when bounds aren't computed (older cached models).
             var authoredMinZ = sp.Model.Model?.AuthoredMinZ ?? 0f;
             var authoredMaxZ = sp.Model.Model?.AuthoredMaxZ ?? 0f;
             var authoredHeight = authoredMaxZ - authoredMinZ;
             if (authoredHeight <= 0.1f)
             {
-                authoredHeight = SpawnSystem.SpawnManager.MeshHeightForRace(GetRaceForSpawn(sp));
+                authoredHeight = 6f;
                 authoredMinZ = 0f;
             }
             var height = authoredHeight * scale;
@@ -3206,13 +3215,6 @@ namespace VisualEQ
                 lines.Add((p1, p2, color));
             }
         }
-
-        // Race for the currently-focused entry on this spawn — the one whose model
-        // is actually rendered. Race 0 falls back to the humanoid mesh-height default
-        // (6) via MeshHeightForRace, which is the right behavior for placeholder
-        // spawns.
-        static int GetRaceForSpawn(SpawnSystem.SpawnPoint sp) =>
-            sp.FocusedNpc?.Race ?? 0;
 
         // Repopulates sp.Record.Waypoints from ZoneGrids after a pathgrid change so the
         // amber polyline (driven off the selected spawn's Waypoints in UpdatePathGrids)

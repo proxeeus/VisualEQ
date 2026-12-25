@@ -101,14 +101,14 @@ Database credentials: **not** committed. `database.config.template.json` is a te
 
 ## 6. Spawn system (VisualEQ/SpawnSystem/)
 
-Design: `SpawnPoint` **wraps** `AniModelInstance` — the engine renders raw `AniModelInstance`s, `SpawnManager` owns the DB↔scene mapping. `Controller._modelCache` is keyed by `"code#texture#helm#face#seated"`; each unique combo gets its own AniModel but they share `MeshGeometry` VAOs (§5).
+Design: `SpawnPoint` **wraps** `AniModelInstance` — the engine renders raw `AniModelInstance`s, `SpawnManager` owns the DB↔scene mapping. `Controller._modelCache` is keyed by `"{code}#{NpcLook}#{seated}"`; each unique combo gets its own AniModel but they share `MeshGeometry` VAOs (§5).
 
 - `SpawnManager.LoadFromRecords(records, engine, modelCache, availableModels, fallback)`:
   - Picks the highest-`Chance` `SpawnEntryWithNpc` per record as the "primary" NPC.
   - **Model resolution**: `RaceModelMapper.ResolveCandidates(race, gender)` → picks the first candidate present in `availableModels`. Races 1-213 follow the client's own table (`eqgame.exe` `0x4b156c`); see the comment in `RaceModelMapper` for the deliberate exceptions. If nothing resolves, falls back to `LastModelLoaded` (`fallback`) with `IsPlaceholder = true`.
   - **Positions** instances at `Vector3(record.Spawn.Y, record.Spawn.X, record.Spawn.Z)` — **note the X/Y swap**. See §8.
-  - **Scale**: `Scale = npc.Size / MeshAuthoredHeightForRace(race)`. Default divisor is 6 (canonical humanoid); dwarves + halflings + Rivervale/Kaladim/Coldain citizens use 4 (short-mesh stock). Placeholder / template spawns (size=1) end up tiny; giants (size=15+) tower correctly.
-  - **Texture / helm / face** flow through `Loader.LoadCharacter`'s `textureIndex` / `helmTextureIndex` / `faceIndex` params (see §12 for the resolution pipeline).
+  - **Scale**: `NpcLook.Scale(race, size)` = `size × 0.2` for every race, like the client's SetHeight (`0x4bc9ba`). Playable models are all about 6 units tall, dwarves and gnomes included. Boats, dragons (49), wurms (158) and ghost dragons (196) have a fixed size in the client and ignore the column. Size 0 = the server's default height for the race.
+  - **Texture / helm / face** go through `NpcLook` (which numbers the client uses) into `Loader.LoadCharacter` (see §11).
 - `ClientAssets.ModelsFor(zoneName)` → model code → archive name:
   - The zone's `<zone>_chr` (and `<zone>2_chr`, which the client also loads) wins for anything it declares (freporte's `PRE` mesh doesn't get overridden by overthere's higher-anim `PRE` from the Bloated Belly skeleton family).
   - Then the `global*_chr` files, if the model is animated there; then any other zone, the one with the most animations and meshes first. The client would show nothing for those last ones; the editor borrows the model.
@@ -131,9 +131,9 @@ Design: `SpawnPoint` **wraps** `AniModelInstance` — the engine renders raw `An
 - **Batch queries avoid N+1.** `GetZoneSpawnsFullAsync` runs 5 queries total regardless of spawn count: spawns, zoneid, spawnentries, npc_types, grid_entries.
 - **LANTERN is the reference for client-side quirks.** When a race, mesh, or texture doesn't behave right at runtime and EQEmu server just forwards data unchanged, read LANTERN's `LanternExtractor/EQ/Wld/` — especially `Helpers/CharacterFixer.cs`, `Fragments/MaterialList.cs:ParseCharacterSkin` (chr material names are exactly 9 chars: race(3) + region(2) + variant(2) + subpart(2)), and `WldFileCharacters.FindAdditionalAnimationsAndMeshes`. Local copy at `~/Downloads/LANTERN/`.
 - **Chr material names are 9 chars exactly.** Chars 5-6 = skin variant (npc.Texture); char 7 = face-tens digit (npc.Face); chars 3-4 + 7-8 = body-part slot. Do not parse "last 4 digits = variant" — that conflates sub-parts (LG01 vs LG02) with skin variants (LG01 vs LG0101).
-- **Alt-skin materials are unreferenced by the mesh's Fragment31.** Higher armor variants (`FPMCH0101`, `HUMHE0011` etc.) live as orphan Fragment30s in the WLD. `Converter.GenerateAnimatedMeshes` sweeps the WLD after the base pass and adds them to the skin so `Loader.FromSkin.PickVariantFilename` can swap textures at load.
+- **Armor and face materials are unreferenced by the mesh's Fragment31.** `FPMCH0101`, `HUMHE0011` etc. are loose Fragment30s. The client finds them **by material name** in any loaded file (`0x406b0d`); the picture inside can have another name. Velious armor (17-23) is in `global17_amr.s3d` … `global23_amr.s3d`, for all races. `Converter.GenerateAnimatedMeshes` gathers them into the skin with an `OESMaterialName`, and `Loader.Dress` swaps them.
 - **Helmet variant Fragment36s are unreferenced by `Fragment10.Meshes`.** LANTERN's `WldFileCharacters.FindAdditionalAnimationsAndMeshes` sweeps orphan Fragment36s named `{race}HE##_DMSPRITEDEF` (for ## > 00) and adds them as skeleton secondaries. `Converter.GenerateAnimatedMeshes` does the same and tags each helmet variant with a helmet group in the `OESMeshGroups` chunk (§12).
-- **Texture names** made by `ClientTextures` are `{stem}-{archive}-{ext}`: unique per archive, and `PickVariantFilename` reads the part before the first dash. The picture is decoded when it is uploaded, so unused armor and face variants cost nothing.
+- **Texture names** made by `ClientTextures` are `{stem}-{archive}-{ext}`: unique per archive. The picture is decoded when it is uploaded, so unused armor and face variants cost nothing.
 - **`ClientAssets` keeps the `global*` archives and their characters for the session** and drops the others in `ReleaseCharacters` when a zone is left. GL objects stay (`_meshGeometryCache`, `_textureCache`).
 - **GL texture uploads are session-cached in `Loader._textureCache`** keyed by `(client, texture name)`. Every FromSkin call goes through `GetOrUploadTexture`; two Materials referencing the same texture share the same Texture, and zone-swap → re-visit doesn't re-upload. Never call `new Texture(...)` outside this path for character/zone skins — bypassing the cache uploads the same picture again per zone visit and per (texture, helm, face) combo. `FireMaterial` is the one exception (single hardcoded flame.png, guarded by its own `static Texture Texture`).
 
@@ -179,11 +179,11 @@ Foundation for the eventual NPC editor. Every `npc_types` field that affects the
 | npc_types column | Effect | Where it lands |
 |---|---|---|
 | `race` + `gender` | Model code (HUM / FPM / BAT / ...) | `RaceModelMapper.ResolveCandidates` → picks first candidate present in `availableModels` |
-| `size` | Uniform mesh scale | `AniModelInstance.Scale = size / MeshAuthoredHeightForRace(race)`; §6 |
-| `texture` | Armor tier (chars 5-6 of material filename) | `Loader.LoadCharacter`'s `textureIndex` param → `FromSkin.PickVariantFilename` picks `FPMCH0001` → `FPMCH0101` for texture=1 |
-| `helmtexture` | Helmet mesh (`{race}HE##` Fragment36) | `Loader.LoadCharacter`'s `helmTextureIndex` param → `ShouldRender` filter on `OESMeshGroups` chunk |
-| `face` | Face variant (char 7 of material filename) | `Loader.LoadCharacter`'s `faceIndex` param → `FromSkin.PickVariantFilename` picks `HUMHE0001` → `HUMHE0011` for face=1 |
-| `class` | Sidebar label only (not visual yet) | `SpawnInfoLookups.ClassName` |
+| `size` | Uniform mesh scale | `NpcLook.Scale`; §6 |
+| `texture` | Player races (1-12, 128, 130): armor on CH/UA/FA/HN/LG/FT, robes at 10-16, Velious at 17-23. Others: one skin for the whole body | `NpcLook` → `Loader.Dress` picks `FPMCH0001` → `FPMCH0101` for texture=1; a robe shows the `{race}01` body mesh with `CLK` materials |
+| `helmtexture` | Helmet mesh (`{race}HE##` Fragment36) | `NpcLook.Helm` → `ShouldRender` filter on `OESMeshGroups` chunk |
+| `face` | Face (char 7 of the material name), 0-9 | `NpcLook.Face` → `Loader.Dress` picks `HUMHE0001` → `HUMHE0011` for face=1 |
+| `class` | Sidebar label; armor 23 is for monks only | `SpawnInfoLookups.ClassName`, `NpcLook` |
 | `hairstyle`, `haircolor`, `beardstyle`, `beardcolor`, `eyecolor1`, `eyecolor2` | Not consumed (Trilogy client has no hair variants; see §7) | — |
 
 ### Converter side (`ConverterCore/Converter.cs`)
@@ -192,31 +192,30 @@ Foundation for the eventual NPC editor. Every `npc_types` field that affects the
 
 1. **Base meshes** — `f10.Meshes` (skeleton's primary meshes: base body + `{race}HE00` base head) go through the animation-frame loop first.
 2. **Orphan helmet meshes** — WLD scan for Fragment36s named `{race}HE##_DMSPRITEDEF` (## > 00) that aren't in `f10.Meshes`. LANTERN's `FindAdditionalAnimationsAndMeshes` does the same. Baked into the same combined `meshesToProcess` list as the primaries.
-3. **Alt-skin materials** — post-pass over all Fragment30s in the WLD. Any orphan Fragment30 whose name matches a base slot's character+region prefix (any variant, any face) gets added to the skin as a name-lookup entry. `FromSkin.PickVariantFilename` walks these at load time.
+3. **Armor, robe and face materials** — post-pass over the Fragment30s of the model's own file, the donor files and `ClientAssets.Armor`. The robe body `{race}01_DMSPRITEDEF` is added as a mesh too.
 4. **Helmet groups** — `OESMeshGroups` chunk stores a `uint[]` parallel to the mesh list:
-   - 0 = always render (base body, unrecognised sub-meshes like HUM01)
-   - 1 = base head + hair (render when `helmTexture == 0`)
+   - 0 = body (hidden under a robe)
+   - 1 = base head + hair (render when no helmet replaces it)
    - 2, 3, 4, ... = numbered helmet variants (render when `helmTexture == group - 1`)
-5. **Character material flags** — mask bits `(tf & (2|8|16))` set `AlphaMask`; `Transparent` is deliberately NOT set on characters (would route via `ForwardDiffuseMasked` and produce semi-transparent NPCs). Sails etc. still work because `DeferredDiffuseMasked` does alpha-discard on the BMP chroma-key PNG.
+   - 1000 = robe body, 1001 = always render (unrecognised sub-meshes)
+5. **Character material flags** — `HasHoles`: only the drawing methods that the client's table (`0x410d41`) marks as see-through set `AlphaMask`. Ordinary skin is `0x80000014`: solid, and its first palette color is a real one. `Transparent` is deliberately NOT set on characters (it would produce semi-transparent NPCs).
 6. **Animation baking** — one vertex buffer per frame, of one animation (`AnimationPlan.Standing` / `SeatedFor`). `ConverterApp` uses `AnimationPlan.Everything`.
 7. **Donor files** — `Converter.DonorNames`: tracks missing from a model's own file are looked up in `global_chr` and `global3_chr`, for every character. Zone chr files declare skeletons for FPM/QCF/QCM/FEM/GFF/etc. whose animation tracks live in `global_chr.wld` under the ELM/ELF donor prefix; without them those races T-pose. `global3_chr` has no models, only tracks added to the shared skeletons later (`P07`, `P08`, `O02`, `O03`, `S05`-`S28`).
 
 ### Loader side (`VisualEQ/Loader.cs`)
 
-`LoadCharacter(assets, archive, name, seated, textureIndex, helmTextureIndex, faceIndex)`:
+`LoadCharacter(assets, archive, name, seated, look)`:
 
 1. `ClientAssets.GetCharacter(archive, name, seated)` — built once, shared by every texture / helm / face variant.
-2. `FromSkin(skin, assets, textureIndex, faceIndex, materialsToBuild)` — builds `Material[]` for the mesh's own materials only. Extra alt-skin OES materials are scanned for name lookup but skip GL upload. `PickVariantFilename` computes the combined skin+face transformation:
-   - Combined `race + region + textureIndex.ToString("00") + faceIndex.ToString()[0] + subpartOnes`
-   - Falls back progressively: combined → skin-only → face-only → original
-3. `ShouldRender(meshIdx)` — reads `OESMeshGroups.Groups[meshIdx]`, applies helmet-group filter per `helmTextureIndex`. Base head only hides when a matching secondary is present.
+2. `Dress(material, byName, name, look, robed)` — picks the material each mesh gets, by name. What the client's files don't have stays bare. Only the picked materials are uploaded to GL.
+3. `ShouldRender(meshIdx)` — reads `OESMeshGroups.Groups[meshIdx]`, applies the helmet and robe filter. Base head only hides when a matching secondary is present.
 4. `MeshGeometry` cache `(assets, archive, name, seated, meshIdx)` — VBOs / VAOs / index buffer shared across every variant. See §5.
 5. `_textureCache` `(assets, texture name) → Texture` — session-lifetime. Every texture in any skin (chr or zone) uploads to GL exactly once, then is shared across every Material that references it. Critical for zone-swap stability: without it, each F10 → new-zone uploads every character texture again. Cleared only in `Loader.ClearAllCaches` at Shutdown. Materials now take `Texture[]` (not `Image[]`) in their constructors so callers can't accidentally bypass the cache.
 
 ### Cache key layout
 
 `Controller._modelCache: Dictionary<string, AniModel>`:
-- Key = `"{code}#{texture}#{helm}#{face}#{seated}"`.
+- Key = `"{code}#{look}#{seated}"`, `look` being `NpcLook.ToString()`.
 - Zone unload clears the cache but the `Loader._meshGeometryCache` (session-lifetime) keeps the VAOs alive so re-loading the same zone doesn't rebuild them.
 
 ## 12. Style & conventions

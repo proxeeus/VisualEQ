@@ -777,7 +777,7 @@ namespace VisualEQ.Views
             // These three change the model in the zone at once.
             var cell = ImGui.GetContentRegionAvailable().X / 3f;
             const float input = 50f;
-            NpcIntInline(npcId, "texture", "Armor", () => n.Texture, v => n.Texture = v, editable, input, 0, 15);
+            NpcIntInline(npcId, "texture", "Armor", () => n.Texture, v => n.Texture = v, editable, input, 0, 23);
             ImGui.SameLine(cell);
             NpcIntInline(npcId, "helmtexture", "Helmet", () => n.HelmTexture, v => n.HelmTexture = v, editable, input, 0, 15);
             ImGui.SameLine(cell * 2);

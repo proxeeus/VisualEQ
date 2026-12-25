@@ -16,8 +16,7 @@ namespace VisualEQ.SpawnSystem
     // Gender: playable races encode gender in the 3rd char (HUM/HUF, DAM/DAF).
     // Most creature races are gender-neutral. A few humanoid NPC races (44,
     // 55, 67, 71, 77, 78, 81, 90, 92, 93, 94, 106, 112, 128, 139, 202, 217,
-    // 331–342, 351, 352) render a base humanoid mesh; the fork-specific armor
-    // variant lives in npc_types.texture and is deferred to a follow-up slice.
+    // 331–342, 351, 352) render a base humanoid mesh, dressed by NpcLook.
     public static class RaceModelMapper
     {
         readonly struct Entry
