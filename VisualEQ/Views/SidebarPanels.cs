@@ -479,7 +479,12 @@ namespace VisualEQ.Views
             {
                 Look.Wrapped($"Players land inside a line of {row.TargetZone} that sends them on to " +
                     $"{sandwich.OffendingRow.TargetZone ?? "?"} at once.", Look.Red);
-                if (editable && Look.MainButton($"Move the landing 50 units away###{Id}zpSw", new Vector2(260, 26)))
+                // Then the box is often on another floor, and moving the landing could put players in a wall.
+                var noLimit = sandwich.OffendingRow.UseNewZoning == 0 && sandwich.OffendingRow.MaxZDiff == 0;
+                if (noLimit)
+                    Look.Wrapped($"That line is a box with no height limit. If players land above or below it, limit its height in {row.TargetZone} " +
+                        "instead of moving the landing.");
+                if (editable && Look.Toggle($"Move the landing 50 units away###{Id}zpSw", !noLimit, new Vector2(260, 26)))
                     ctrl.ShiftLandingAwayFromSandwich(row.Id);
                 ImGui.Spacing();
             }
@@ -516,13 +521,19 @@ namespace VisualEQ.Views
             }
             ImGui.Spacing();
 
-            if (Row("Shape and size", "zpShape"))
+            if (Row("Shape and size" + (!IsBox(zp) ? "" : row.MaxZDiff == 0 ? " (no height limit)" : $" (height {row.MaxZDiff})"), "zpShape"))
             {
                 RenderModeRadios(zp, editable);
                 Look.Wrapped("A box is for a door or portal, a wall for the edge of an outdoor zone.", Look.Dim);
                 ImGui.Text($"At {row.X:F1}, {row.Y:F1}, {row.Z:F1}");
-                if (IsBox(zp)) ImGui.Text($"Size {row.Zrange}, height {(row.MaxZDiff == 0 ? "no limit" : row.MaxZDiff.ToString())}");
-                if (editable) Look.Wrapped("Drag it in the zone to move or resize it.", Look.Dim);
+                if (IsBox(zp))
+                {
+                    ImGui.Text($"Width: {row.Zrange} to each side");
+                    RenderBoxHeight(zp, editable);
+                }
+                if (editable) Look.Wrapped(IsBox(zp)
+                    ? "Or drag it in the zone: the middle moves it, a corner changes the width, the top or bottom the height."
+                    : "Drag it in the zone to move or resize it.", Look.Dim);
                 if (!IsBox(zp))
                 {
                     var axis = row.UseNewZoning == 1 ? "Y" : "X";

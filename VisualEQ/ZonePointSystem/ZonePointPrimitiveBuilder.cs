@@ -39,7 +39,7 @@ namespace VisualEQ.ZonePointSystem
         // when boxes span the full zone height and stack vertically. Users read the
         // "MaxZDiff=∞" state from the inspector badge; the 3D volume just marks the
         // trigger's location, not its true logical extent.
-        const float InfiniteZHalfExtent = 20f;
+        public const float InfiniteZHalfExtent = 20f;
         // Plane-crossing wall Z half-extent when zone bounds aren't available.
         const float PlaneWallHalfHeight = 2000f;
         // Wildcard slab Z half-extent when maxZDiff == 0. Fall-through triggers care about

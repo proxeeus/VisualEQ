@@ -203,7 +203,9 @@ namespace VisualEQ.Engine
             // Two passes preserve the "incoming pads take priority over owned handles
             // sitting on top of them" invariant — a landing pad inside an owned box
             // remains clickable even when the box's center handle is closer to camera.
-            Handle? best = PickBestHandle(_candidates.Where(h => h.IsIncoming),
+            // The size handles, which only the picked line has, compete with the pads: players
+            // often land right above a box, and then its top couldn't be grabbed.
+            Handle? best = PickBestHandle(_candidates.Where(h => h.IsIncoming || h.Kind != HandleKind.Center),
                 mouse, rayOrigin, rayDir);
             if (!best.HasValue)
                 best = PickBestHandle(_candidates.Where(h => !h.IsIncoming),

@@ -177,6 +177,7 @@ namespace VisualEQ.Views
             FlushActiveEditIfChanged();
             FlushNpcActiveEditIfChanged();
             FinishHeadings();
+            FinishHeight();
         }
 
         void FinishHeadings()
