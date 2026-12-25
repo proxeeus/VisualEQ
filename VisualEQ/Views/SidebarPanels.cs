@@ -532,7 +532,7 @@ namespace VisualEQ.Views
                     RenderBoxHeight(zp, editable);
                 }
                 if (editable) Look.Wrapped(IsBox(zp)
-                    ? "Or drag it in the zone: the middle moves it, a corner changes the width, the top or bottom the height."
+                    ? "Drag it in the zone to move it. Drag a corner cross to change the width, the top or bottom cross for the height."
                     : "Drag it in the zone to move or resize it.", Look.Dim);
                 if (!IsBox(zp))
                 {
