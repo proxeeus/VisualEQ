@@ -105,20 +105,21 @@ namespace VisualEQ.ZonePointSystem
             var idx = ZonePoints.FindIndex(z => z.Row.Id == id);
             if (idx < 0) return;
             var wasSelected = ReferenceEquals(ZonePoints[idx], Selected);
-            if (id > 0) _removed[id] = ZonePoints[idx];
+            _removed[id] = ZonePoints[idx];
             ZonePoints.RemoveAt(idx);
             if (wasSelected) ClearSelection();
         }
 
-        // Lines of the database that were removed here and not saved yet.
+        // Lines that were removed here, in case they have to come back.
         readonly Dictionary<int, ZonePoint> _removed = new Dictionary<int, ZonePoint>();
 
-        public void BringBack(int id)
+        // The line as it was when it was removed, unsaved changes included. Null if there is none.
+        public ZonePoint BringBack(int id)
         {
-            if (!_removed.TryGetValue(id, out var zp)) return;
+            if (!_removed.TryGetValue(id, out var zp)) return null;
             _removed.Remove(id);
-            zp.Revert();
             Add(zp);
+            return zp;
         }
 
         public void Select(int id)

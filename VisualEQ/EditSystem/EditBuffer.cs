@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 
 namespace VisualEQ.EditSystem
 {
@@ -243,6 +244,11 @@ namespace VisualEQ.EditSystem
         public int SpawnId { get; set; }
         public string DisplayName { get; set; }
         public DateTime DeletedAt { get; set; }
+
+        // The unsaved change the NPC had when it was removed. It comes back with the NPC. Not in
+        // the file, because a new session loads the NPC the way the database has it.
+        [JsonIgnore]
+        public SpawnEdit UnsavedEdit { get; set; }
     }
 
     // Pending spawn2 duplicate. Carries every field the three-step commit INSERT chain

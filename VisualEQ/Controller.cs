@@ -779,6 +779,11 @@ namespace VisualEQ
         {
             if (PendingBuffer == null) return;
 
+            // Removed NPCs first: they come back with their unsaved change, which has to be
+            // taken back below. The ids are copied because bringing one back changes the list.
+            foreach (var id in PendingBuffer.SpawnDeletes.Keys.ToList())
+                EditSystem.SpawnDeleteAction.BringBack(this, id);
+
             // Restore pathgrid (SpawnPoint.Revert only handles position + heading — pathgrid
             // is tracked on Record.Spawn and mutated in-place by SpawnPathGridAction). Must
             // run BEFORE the generic Revert loop because the two are orthogonal — pathgrid
@@ -798,12 +803,6 @@ namespace VisualEQ
             foreach (var id in PendingBuffer.ZonePointDeletes) ZonePointManager.BringBack(id);
             foreach (var zp in ZonePointManager.AllPoints())
                 if (zp.IsDirty) zp.Revert();
-
-            // Pending spawn deletes — re-attach every hidden SpawnPoint. Snapshot the ids
-            // first because RestoreSpawnToScene mutates HiddenSpawnPoints.
-            var pendingDeleteIds = PendingBuffer.SpawnDeletes.Keys.ToList();
-            foreach (var id in pendingDeleteIds)
-                RestoreSpawnToScene(id);
 
             // Pending spawn inserts — detach the temp SpawnPoint from every scene
             // register. Snapshot the ids first because DetachPendingInsertSpawn mutates
