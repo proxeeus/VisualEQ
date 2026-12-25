@@ -4,8 +4,8 @@ using VisualEQ.Database.Models;
 namespace VisualEQ.ZonePointSystem
 {
     // Editor-side wrapper around one TrilogyZonePoint row. Same shape as SpawnPoint:
-    // Original* fields captured at load, Current* fields mutated by edits, IsDirty flag
-    // for the marker/sidebar UI. Revert() restores originals.
+    // Original* fields captured at load and after every save, Current* fields mutated by
+    // edits, IsDirty flag for the marker/sidebar UI. Revert() restores originals.
     //
     // Coordinates: the Row holds DB-space (X = east/west, Y = north/south, Z = up).
     // SceneCenter / SceneTarget expose scene-space (X/Y swapped) for renderer + hit-test.
@@ -13,29 +13,29 @@ namespace VisualEQ.ZonePointSystem
     {
         public TrilogyZonePoint Row { get; }
 
-        // Baseline captured at load — used by Revert and by undo/commit to know when a
+        // Baseline captured at load and after a save — used by Revert and by undo/commit to know when a
         // Current* value has drifted back to the original (drop the buffer entry).
-        public float OriginalX { get; }
-        public float OriginalY { get; }
-        public float OriginalZ { get; }
-        public int OriginalZrange { get; }
-        public int OriginalMaxZDiff { get; }
+        public float OriginalX { get; private set; }
+        public float OriginalY { get; private set; }
+        public float OriginalZ { get; private set; }
+        public int OriginalZrange { get; private set; }
+        public int OriginalMaxZDiff { get; private set; }
 
-        // v3 scalar-field baselines — captured at construction so the inspector's per-field
+        // v3 scalar-field baselines — captured at the same moments so the inspector's per-field
         // actions have a stable revert target and the buffer's "clean now, drop it" check
         // has a comparison value.
-        public float OriginalHeading { get; }
-        public string OriginalTargetZone { get; }
-        public float OriginalTargetX { get; }
-        public float OriginalTargetY { get; }
-        public float OriginalTargetZ { get; }
-        public byte OriginalUseNewZoning { get; }
-        public float OriginalMinVert { get; }
-        public float OriginalMaxVert { get; }
-        public float OriginalCenterPoint { get; }
-        public int OriginalKeepX { get; }
-        public int OriginalKeepY { get; }
-        public int OriginalKeepZ { get; }
+        public float OriginalHeading { get; private set; }
+        public string OriginalTargetZone { get; private set; }
+        public float OriginalTargetX { get; private set; }
+        public float OriginalTargetY { get; private set; }
+        public float OriginalTargetZ { get; private set; }
+        public byte OriginalUseNewZoning { get; private set; }
+        public float OriginalMinVert { get; private set; }
+        public float OriginalMaxVert { get; private set; }
+        public float OriginalCenterPoint { get; private set; }
+        public int OriginalKeepX { get; private set; }
+        public int OriginalKeepY { get; private set; }
+        public int OriginalKeepZ { get; private set; }
 
         public bool IsDirty { get; private set; }
 
@@ -52,24 +52,8 @@ namespace VisualEQ.ZonePointSystem
 
         public ZonePoint(TrilogyZonePoint row)
         {
-            Row                  = row;
-            OriginalX            = row.X;
-            OriginalY            = row.Y;
-            OriginalZ            = row.Z;
-            OriginalZrange       = row.Zrange;
-            OriginalMaxZDiff     = row.MaxZDiff;
-            OriginalHeading      = row.Heading;
-            OriginalTargetZone   = row.TargetZone;
-            OriginalTargetX      = row.TargetX;
-            OriginalTargetY      = row.TargetY;
-            OriginalTargetZ      = row.TargetZ;
-            OriginalUseNewZoning = row.UseNewZoning;
-            OriginalMinVert      = row.MinVert;
-            OriginalMaxVert      = row.MaxVert;
-            OriginalCenterPoint  = row.CenterPoint;
-            OriginalKeepX        = row.KeepX;
-            OriginalKeepY        = row.KeepY;
-            OriginalKeepZ        = row.KeepZ;
+            Row = row;
+            MarkSaved();
         }
 
         // Scene-space center. Wildcarded axes stay at their sentinel value — the renderer
@@ -134,6 +118,29 @@ namespace VisualEQ.ZonePointSystem
         public void SetKeepX(int v)                { Row.KeepX = v; IsDirty = true; }
         public void SetKeepY(int v)                { Row.KeepY = v; IsDirty = true; }
         public void SetKeepZ(int v)                { Row.KeepZ = v; IsDirty = true; }
+
+        // What is in the row now is in the database: the state Revert() goes back to.
+        public void MarkSaved()
+        {
+            OriginalX            = Row.X;
+            OriginalY            = Row.Y;
+            OriginalZ            = Row.Z;
+            OriginalZrange       = Row.Zrange;
+            OriginalMaxZDiff     = Row.MaxZDiff;
+            OriginalHeading      = Row.Heading;
+            OriginalTargetZone   = Row.TargetZone;
+            OriginalTargetX      = Row.TargetX;
+            OriginalTargetY      = Row.TargetY;
+            OriginalTargetZ      = Row.TargetZ;
+            OriginalUseNewZoning = Row.UseNewZoning;
+            OriginalMinVert      = Row.MinVert;
+            OriginalMaxVert      = Row.MaxVert;
+            OriginalCenterPoint  = Row.CenterPoint;
+            OriginalKeepX        = Row.KeepX;
+            OriginalKeepY        = Row.KeepY;
+            OriginalKeepZ        = Row.KeepZ;
+            IsDirty = false;
+        }
 
         public void Revert()
         {
