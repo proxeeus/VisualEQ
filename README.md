@@ -16,7 +16,7 @@ A visual editor for managing EQEmu zone spawn data. This tool allows server admi
 3. In the main menu, open **Settings**:
    - Set your **EverQuest install path** (used by the in-app decoder to read the game's S3D/WLD assets).
    - Optionally set **Database Connection** for spawn editing. Without a DB, the app is a viewer only.
-4. Click **Decode New Zone** to convert a zone from your EQ install. Converted zips land in `%APPDATA%\VisualEQ\zones\`.
+4. Open **Decode New Zone** to convert one zone from your EQ install, or click **Decode All** there to convert every zone that isn't decoded yet, one after the other. Converted zips land in `%APPDATA%\VisualEQ\zones\`.
 5. Load a zone from the main menu list.
 
 Press **F10** while a zone is loaded to return to the main menu and swap zones.
