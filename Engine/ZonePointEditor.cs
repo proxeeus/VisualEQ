@@ -175,17 +175,14 @@ namespace VisualEQ.Engine
             _selected = null;
         }
 
-        // Hybrid hit-test:
-        //   1. World-space ray/sphere filters to "which handles is the click ray roughly
-        //      pointing at?" (uses a generous depth-scaled world radius so distant handles
-        //      don't require pixel-perfect aim).
-        //   2. Screen-space distance-to-cursor picks the winner among those. Whichever
-        //      glyph is visually closest to the mouse cursor wins — matches user vision
-        //      regardless of world-space depth ordering.
-        //
-        // Fallback: ray/AABB test on box bodies so clicking anywhere on a box's volume
-        // selects it (prevents falling through to ModelSelector's depth-scaled hit
-        // spheres that grab NPCs across the map).
+        // What a click picks, first match wins:
+        //   1. A size handle of the picked line, but only right on it. Anywhere else on the box
+        //      a drag has to move it. Left out while editing is off.
+        //   2. The picked box, when it is the nearest box under the mouse. Only a landing pad
+        //      right under the mouse goes before it.
+        //   3. A landing pad under the mouse that isn't behind a box.
+        //   4. The nearest box under the mouse, or a middle right under the mouse.
+        //   5. Near misses: pads first, then the other handles.
         public bool TrySelect(int mouseX, int mouseY)
         {
             if (_candidates.Count == 0 && _bodyCandidates.Count == 0) return false;
@@ -194,56 +191,101 @@ namespace VisualEQ.Engine
             var rayOrigin = Camera.Position + new Vector3(0, 0, FpsCamera.CameraHeight);
             var rayDir    = ScreenToWorldRay(mouseX, mouseY);
 
-            // Ray/sphere world-space picker with per-kind radii (see BaseRadiusFor).
-            // Reduced from the old formula (14/20 base, 0.005 scale) — was letting
-            // distant handles occupy huge world volumes and steal clicks meant for
-            // nearby handles. Screen-space pixel distance to the mouse still ranks
-            // survivors so nearby-in-screen wins over merely-inside-sphere.
-            //
-            // Two passes preserve the "incoming pads take priority over owned handles
-            // sitting on top of them" invariant — a landing pad inside an owned box
-            // remains clickable even when the box's center handle is closer to camera.
-            // The size handles, which only the picked line has, compete with the pads: players
-            // often land right above a box, and then its top couldn't be grabbed.
-            Handle? best = PickBestHandle(_candidates.Where(h => h.IsIncoming || h.Kind != HandleKind.Center),
-                mouse, rayOrigin, rayDir);
-            if (!best.HasValue)
-                best = PickBestHandle(_candidates.Where(h => !h.IsIncoming),
-                    mouse, rayOrigin, rayDir);
+            var sizeHandles = _candidates.Where(h => h.Kind != HandleKind.Center).ToList();
+            var pads        = _candidates.Where(h => h.IsIncoming).ToList();
+            var middles     = _candidates.Where(h => h.Kind == HandleKind.Center && !h.IsIncoming).ToList();
+            // Only the picked line has size handles.
+            int? pickedId = sizeHandles.Count != 0 ? sizeHandles[0].ZonePointId : (int?) null;
 
-            if (best.HasValue)
+            var body = PickBody(rayOrigin, rayDir, out var bodyExit);
+
+            Handle? best = null;
+            if (EditModeEnabled) best = NearestOnScreen(sizeHandles, mouse, h => SizeHandleReach(h, middles));
+            if (!best.HasValue) best = NearestOnScreen(pads, mouse, _ => ExactPixels);
+            if (!best.HasValue && !(body.HasValue && body.Value.ZonePointId == pickedId))
             {
-                _selected = best;
-                if (best.Value.Kind == HandleKind.Center)
-                    OnZonePointClicked?.Invoke(best.Value.ZonePointId);
-                return true;
+                best = PickPad(pads, rayOrigin, rayDir, body.HasValue ? bodyExit : float.MaxValue);
+                if (!best.HasValue) best = NearestOnScreen(middles, mouse, _ => ExactPixels);
             }
+            if (!best.HasValue && body.HasValue)
+                best = new Handle { ZonePointId = body.Value.ZonePointId, Kind = HandleKind.Center, ScenePos = body.Value.Center };
+            if (!best.HasValue) best = PickBestHandle(pads, mouse, rayOrigin, rayDir);
+            if (!best.HasValue)
+                best = PickBestHandle(EditModeEnabled ? middles.Concat(sizeHandles) : middles, mouse, rayOrigin, rayDir);
+            if (!best.HasValue) return false;
 
-            // No handle hit — try box bodies. Clicking anywhere inside/on a box's
-            // wireframe/fill selects it as if you'd clicked its center handle.
-            BoxBody? bestBody = null;
-            float bestBodyT = float.MaxValue;
+            _selected = best;
+            if (best.Value.Kind == HandleKind.Center)
+                OnZonePointClicked?.Invoke(best.Value.ZonePointId);
+            return true;
+        }
+
+        // How close to the middle of a handle or pad counts as right on it.
+        const float ExactPixels = 14f;
+        // As ZonePointPrimitiveBuilder draws a landing pad.
+        const float PadRadius = 6f;
+
+        float PixelsFrom(Handle h, Vector2 mouse) =>
+            TryProjectToScreen(h.ScenePos, out var p) ? Vector2.Distance(p, mouse) : float.MaxValue;
+
+        // On a box that looks small the handles are close to its middle, and would leave no
+        // room to grab the box itself.
+        float SizeHandleReach(Handle h, List<Handle> middles)
+        {
+            foreach (var m in middles)
+                if (m.ZonePointId == h.ZonePointId
+                    && TryProjectToScreen(h.ScenePos, out var a) && TryProjectToScreen(m.ScenePos, out var b))
+                    return Math.Min(ExactPixels, Vector2.Distance(a, b) * 0.35f);
+            return ExactPixels;
+        }
+
+        Handle? NearestOnScreen(List<Handle> handles, Vector2 mouse, Func<Handle, float> reach)
+        {
+            Handle? best = null;
+            var bestPixels = float.MaxValue;
+            foreach (var h in handles)
+            {
+                var pixels = PixelsFrom(h, mouse);
+                if (pixels >= bestPixels || pixels > reach(h)) continue;
+                best = h;
+                bestPixels = pixels;
+            }
+            return best;
+        }
+
+        // The nearest pad under the mouse, not further away than `limit`.
+        static Handle? PickPad(List<Handle> pads, Vector3 rayOrigin, Vector3 rayDir, float limit)
+        {
+            Handle? best = null;
+            foreach (var h in pads)
+            {
+                var t = IntersectRayPlane(rayOrigin, rayDir, new Vector3(0, 0, 1), h.ScenePos.Z);
+                if (t <= 0 || t > limit || Vector3.Distance(rayOrigin + rayDir * t, h.ScenePos) > PadRadius) continue;
+                best = h;
+                limit = t;
+            }
+            return best;
+        }
+
+        // The nearest box under the mouse, and how far away the mouse ray leaves it.
+        BoxBody? PickBody(Vector3 rayOrigin, Vector3 rayDir, out float exit)
+        {
+            BoxBody? best = null;
+            var bestT = float.MaxValue;
+            exit = 0;
             foreach (var b in _bodyCandidates)
             {
-                if (RayIntersectsAabb(rayOrigin, rayDir, b.Min, b.Max, out var tHit) && tHit < bestBodyT)
-                {
-                    bestBody = b;
-                    bestBodyT = tHit;
-                }
+                if (!RayIntersectsAabb(rayOrigin, rayDir, b.Min, b.Max, out var tHit, out var tExit) || tHit >= bestT) continue;
+                best = b;
+                bestT = tHit;
+                exit = tExit;
             }
-            if (bestBody.HasValue)
-            {
-                var b = bestBody.Value;
-                _selected = new Handle { ZonePointId = b.ZonePointId, Kind = HandleKind.Center, ScenePos = b.Center };
-                OnZonePointClicked?.Invoke(b.ZonePointId);
-                return true;
-            }
-            return false;
+            return best;
         }
 
         // Standard slab-method ray/AABB test. tHit is the entry distance along the ray
         // (may be negative if the origin is inside the box — treat as t=0).
-        static bool RayIntersectsAabb(Vector3 origin, Vector3 dir, Vector3 min, Vector3 max, out float tHit)
+        static bool RayIntersectsAabb(Vector3 origin, Vector3 dir, Vector3 min, Vector3 max, out float tHit, out float tExit)
         {
             float tmin = float.NegativeInfinity;
             float tmax = float.PositiveInfinity;
@@ -255,7 +297,7 @@ namespace VisualEQ.Engine
                 float hi = i == 0 ? max.X   : (i == 1 ? max.Y   : max.Z);
                 if (Math.Abs(d) < 1e-8f)
                 {
-                    if (o < lo || o > hi) { tHit = 0; return false; }
+                    if (o < lo || o > hi) { tHit = tExit = 0; return false; }
                     continue;
                 }
                 float t1 = (lo - o) / d;
@@ -263,9 +305,10 @@ namespace VisualEQ.Engine
                 if (t1 > t2) { var tmp = t1; t1 = t2; t2 = tmp; }
                 if (t1 > tmin) tmin = t1;
                 if (t2 < tmax) tmax = t2;
-                if (tmin > tmax) { tHit = 0; return false; }
+                if (tmin > tmax) { tHit = tExit = 0; return false; }
             }
             tHit = tmin > 0 ? tmin : 0f;
+            tExit = tmax;
             return tmax >= 0;
         }
 
