@@ -74,9 +74,16 @@ namespace VisualEQ.Engine
             }
         }
 
-        public AniModelInstance(AniModel model) => Model = model;
+        // Seconds into the animation at the start, so that a crowd doesn't breathe in step.
+        public float AnimationOffset;
+
+        public AniModelInstance(AniModel model)
+        {
+            Model = model;
+            _Animation = model.Animation;
+        }
 
         public void Draw(Matrix4x4 projView, bool forward) =>
-            Model.Draw(projView, Transform, Animation, FrameTime - AnimationStartTime, forward);
+            Model.Draw(projView, Transform, Animation, FrameTime - AnimationStartTime + AnimationOffset, forward);
     }
 }

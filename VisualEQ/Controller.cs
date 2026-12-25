@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using VisualEQ.Database.Configuration;
 using VisualEQ.Database.Repositories;
 using VisualEQ.EditSystem;
+using VisualEQ.ConverterCore;
 using VisualEQ.Engine;
 using VisualEQ.Settings;
 using VisualEQ.SpawnSystem;
@@ -28,7 +29,7 @@ namespace VisualEQ
 
         // Cached availableModels for the current zone. Populated by every code path that
         // calls SpawnManager.LoadFromRecords / LoadBatch so post-load spawn creates
-        // (duplicate, session-recovery replay) don't have to re-scan every chr zip.
+        // (duplicate, session-recovery replay) don't have to look the models up again.
         // Empty until the first spawn load succeeds.
         Dictionary<string, string> _availableModels = new Dictionary<string, string>();
         internal Dictionary<string, string> AvailableModels => _availableModels;
@@ -120,10 +121,17 @@ namespace VisualEQ
 
         public AppSettings Settings { get; }
 
-        // Resolved directory holding converted zone/chr `*_oes.zip` files. Sourced from
-        // AppSettings.ConvertedAssetsPath so views (MainMenuView) can read a single value
-        // without importing Settings directly.
-        public string ConvertedAssetsDir => Settings.ConvertedAssetsPath;
+        // The EverQuest client that zones and characters are read from.
+        public ClientAssets Assets { get; private set; }
+
+        // Switches to the client in Settings.EqInstallPath. Only while no zone is loaded.
+        public void OpenClient()
+        {
+            Assets = SpawnManager.Assets = new ClientAssets(Settings.EqInstallPath);
+            _zoneSnapshots.Clear();
+            _geometryLru.Clear();
+            Console.WriteLine($"[Controller] {Assets.Zones.Count} zones in '{Settings.EqInstallPath}'");
+        }
 
         // Non-null once the user has saved a valid DB connection.
         public MySqlConnectionFactory DbFactory { get; private set; }
@@ -976,38 +984,7 @@ namespace VisualEQ
         {
             Settings = settings;
 
-            // Make sure the assets dir exists so the in-app converter can write into it and
-            // so directory-scan sites (MainMenuView, SpawnManager.BuildAvailableModels)
-            // don't have to null-check the path on every call.
-            try
-            {
-                System.IO.Directory.CreateDirectory(settings.ConvertedAssetsPath);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[Controller] Failed to create assets dir '{settings.ConvertedAssetsPath}': {ex.Message}");
-            }
-
-            // If the user has legacy assets sitting in the old ../ConverterApp location AND
-            // the new assets dir is empty, print a one-line hint. Manual move is safer than
-            // auto-migration (permissions, symlinks, partial copies). Upgrade to a Move button
-            // if this actually trips people up.
-            try
-            {
-                const string legacyDir = "../ConverterApp";
-                if (System.IO.Directory.Exists(legacyDir) &&
-                    System.IO.Directory.EnumerateFiles(legacyDir, "*_oes.zip").Any() &&
-                    !System.IO.Directory.EnumerateFiles(settings.ConvertedAssetsPath, "*_oes.zip").Any())
-                {
-                    Console.WriteLine(
-                        $"[Controller] Legacy assets detected in '{legacyDir}'. " +
-                        $"Move *_oes.zip into '{settings.ConvertedAssetsPath}' or re-run Decode from the main menu.");
-                }
-            }
-            catch
-            {
-                // Hint is best-effort — never let it interfere with startup.
-            }
+            OpenClient();
 
             if (!string.IsNullOrEmpty(settings.Database?.Server) &&
                 !string.IsNullOrEmpty(settings.Database?.Database))
@@ -1617,7 +1594,7 @@ namespace VisualEQ
             CurrentZoneName = name;
 
             // Slice 2 cache hit: reuse the previously-built Model instances + collision
-            // octree instead of re-parsing the OES and rebuilding either. The Mesh objects'
+            // octree instead of reading the client files and rebuilding either. The Mesh objects'
             // Vao/Buffer GL handles are still valid on the device (ClearScene only clears
             // the C# reference lists, no GL.Delete* runs).
             if (_zoneSnapshots.TryGetValue(name, out var snap) && snap.HasGeometry)
@@ -1625,11 +1602,11 @@ namespace VisualEQ
                 Engine.RestoreScene(snap.StaticGeometry, snap.Lights, snap.Regions,
                                     snap.Collider, snap.ZoneBounds);
                 MarkGeometryRecent(name);
-                Console.WriteLine($"[Controller] Zone geometry cache hit for '{name}' — skipped OES parse + collision rebuild.");
+                Console.WriteLine($"[Controller] Zone geometry cache hit for '{name}' — skipped the client files + collision rebuild.");
             }
             else
             {
-                Loader.LoadZoneFile(System.IO.Path.Combine(ConvertedAssetsDir, $"{name}_oes.zip"), Engine);
+                Loader.LoadZone(Assets, name, Engine);
                 Engine.RebuildCollision();
             }
 
@@ -1690,6 +1667,7 @@ namespace VisualEQ
             Engine.ClearScene();
             CharacterModels.Clear();
             _modelCache.Clear();
+            Assets.ReleaseCharacters();
             _availableModels = new Dictionary<string, string>();
             LastModelLoaded = null;
             SpawnManager.SpawnPoints.Clear();
@@ -1709,7 +1687,7 @@ namespace VisualEQ
         }
 
         // Captures the current zone's state into _zoneSnapshots so a re-visit can skip DB
-        // + OES parse work + restore the camera pose. Camera pose is always captured; rows
+        // + file parse work + restore the camera pose. Camera pose is always captured; rows
         // only when PendingBuffer is empty (guards against caching mutated-relative-to-DB
         // rows). Geometry is captured once per zone and re-used across subsequent visits
         // (zone Models never mutate at runtime).
@@ -1797,7 +1775,7 @@ namespace VisualEQ
 
         // When the geometry LRU exceeds cap, drop the geometry fields on the oldest entries
         // (pose + row data survive so the next visit still skips DB and restores viewpoint —
-        // just re-parses the OES + rebuilds the octree). Deliberately does NOT call
+        // just reads the client files + rebuilds the octree). Deliberately does NOT call
         // GL.Delete* on the evicted Meshes; the Vao/Buffer wrappers become unreachable and
         // will finalize eventually. Sessions that cycle through >6 zones will leak some GPU
         // memory over their lifetime — acceptable tradeoff for a simple cache.
@@ -1835,14 +1813,14 @@ namespace VisualEQ
         // Slice 3 — connected-zone DB prefetch. Runs after LoadZonePointsSync populates the
         // current zone's outgoing targets. For up to MaxPrefetchTargets distinct target
         // zones, fires off a background task that does the DB fetches (spawn rows, zone
-        // points, grids, peers) + a BuildAvailableModels file-scan, then publishes the
+        // points, grids, peers) + the zone's model list, then publishes the
         // result via TryAdd so an existing snapshot (with camera pose / geometry / pending-
         // edit rows) is never clobbered.
         //
-        // GL work stays main-thread — Loader.LoadZoneFile, Loader.LoadCharacter, Mesh ctors
+        // GL work stays main-thread — Loader.LoadZone, Loader.LoadCharacter, Mesh ctors
         // all upload to GL immediately (§7 CLAUDE.md), so we deliberately don't try to
         // prewarm geometry or AniModels off-thread. The win here is DB latency skip on the
-        // first hop into a connected zone; the OES parse + collision rebuild still run at
+        // first hop into a connected zone; the geometry build + collision rebuild still run at
         // load time.
         const int MaxPrefetchTargets = 4;
 
@@ -1863,7 +1841,7 @@ namespace VisualEQ
 
             if (targets.Count == 0) return;
 
-            var assetsDir = ConvertedAssetsDir;
+            var assets = Assets;
             var dbFactory = DbFactory;
 
             Console.WriteLine($"[Controller] Prefetching {targets.Count} connected zone(s): {string.Join(", ", targets)}");
@@ -1876,7 +1854,7 @@ namespace VisualEQ
                     if (_zoneSnapshots.ContainsKey(zone)) continue;
                     try
                     {
-                        await PrefetchOne(zone, assetsDir, dbFactory).ConfigureAwait(false);
+                        await PrefetchOne(zone, assets, dbFactory).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
@@ -1886,7 +1864,7 @@ namespace VisualEQ
             });
         }
 
-        async Task PrefetchOne(string zone, string assetsDir, MySqlConnectionFactory dbFactory)
+        async Task PrefetchOne(string zone, ClientAssets assets, MySqlConnectionFactory dbFactory)
         {
             var spawnRepo = new SpawnRepository(dbFactory);
             var zpRepo    = new ZonePointRepository(dbFactory);
@@ -1917,8 +1895,7 @@ namespace VisualEQ
                 list.Add(r);
             }
 
-            // Directory scan (chr-zip enumeration) — non-GL, safe on background thread.
-            var available = SpawnManager.BuildAvailableModels(zone, assetsDir);
+            var available = assets.ModelsFor(zone);
 
             var snap = new ZoneSnapshot
             {
@@ -1938,19 +1915,6 @@ namespace VisualEQ
             // zone in the interim, their captured pose + geometry stay intact.
             if (_zoneSnapshots.TryAdd(zone, snap))
                 Console.WriteLine($"[Controller.Prefetch] '{zone}' warmed ({spawnList.Count} spawns, {outgoingList.Count} zone-points).");
-        }
-
-        // Drops the entire cached snapshot for zoneName (pose + rows + geometry). Called
-        // by MainMenuView after a successful decode so that a subsequent load re-parses
-        // the freshly-written OES instead of restoring the stale Model instances.
-        public void InvalidateZoneSnapshot(string zoneName)
-        {
-            if (string.IsNullOrEmpty(zoneName)) return;
-            if (_zoneSnapshots.TryRemove(zoneName, out _))
-            {
-                _geometryLru.Remove(zoneName);
-                Console.WriteLine($"[Controller] Zone snapshot invalidated for '{zoneName}'.");
-            }
         }
 
         // App-exit hook. Called from EngineCore.OnUnload while the GL context is still
@@ -2665,27 +2629,20 @@ namespace VisualEQ
         // Does NOT add a visible character to the scene — that was the "phantom orc" bug.
         public void LoadDefaultCharacterForZone(string zoneName)
         {
-            var candidates = new[] { $"{zoneName}_chr", "gfaydark_chr" };
-            foreach (var prefix in candidates)
-            {
-                var path = System.IO.Path.Combine(ConvertedAssetsDir, $"{prefix}_oes.zip");
-                if (!System.IO.File.Exists(path)) continue;
-
-                var models = Loader.GetAvailableCharacterModels(path);
-                if (models.Count == 0) continue;
-
-                var pick = models.Contains("ORC") ? "ORC" : System.Linq.Enumerable.First(models);
-                // Same idle-animation treatment as SpawnManager (see SpawnAnimations there).
-                LastModelLoaded = Loader.LoadCharacter(path, pick, new System.Collections.Generic.HashSet<string> { "P01" }, singleFrame: true);
-                _modelCache[pick] = LastModelLoaded;
-                return;
-            }
+            const string placeholder = "ORC";
+            if (Assets.ModelsFor(zoneName).TryGetValue(placeholder, out var archive))
+                LastModelLoaded = Loader.LoadCharacter(Assets, archive, placeholder);
         }
 
-        public void LoadCharacter(string filename, string name)
+        // Puts one model in the scene, for the command line.
+        public void LoadCharacter(string zoneName, string name)
         {
-            var model = LastModelLoaded = Loader.LoadCharacter(System.IO.Path.Combine(ConvertedAssetsDir, $"{filename}_oes.zip"), name);
-            var instance = new AniModelInstance(model) { Animation = "C05", Position = vec3(-153, 149, 80) };
+            if (!Assets.ModelsFor(zoneName).TryGetValue(name, out var archive))
+            {
+                Console.WriteLine($"No model '{name}'. Use --list-models to see them.");
+                return;
+            }
+            var instance = new AniModelInstance(Loader.LoadCharacter(Assets, archive, name)) { Position = vec3(-153, 149, 80) };
             Engine.Add(instance);
             CharacterModels.Add(instance);
         }
@@ -2726,7 +2683,7 @@ namespace VisualEQ
             {
                 var repo = new SpawnRepository(DbFactory);
                 _spawnLoadRecords   = repo.GetZoneSpawnsFullAsync(zoneName).GetAwaiter().GetResult().ToList();
-                _spawnLoadAvailable = SpawnManager.BuildAvailableModels(zoneName, ConvertedAssetsDir);
+                _spawnLoadAvailable = Assets.ModelsFor(zoneName);
             }
             _availableModels = _spawnLoadAvailable;
             _spawnLoadZoneName = zoneName;
@@ -2794,7 +2751,7 @@ namespace VisualEQ
                 {
                     var repo = new SpawnRepository(DbFactory);
                     records = repo.GetZoneSpawnsFullAsync(zoneName).GetAwaiter().GetResult();
-                    _availableModels = SpawnManager.BuildAvailableModels(zoneName, ConvertedAssetsDir);
+                    _availableModels = Assets.ModelsFor(zoneName);
                 }
                 SpawnManager.LoadFromRecords(records, Engine, _modelCache, _availableModels, LastModelLoaded, zoneName);
 

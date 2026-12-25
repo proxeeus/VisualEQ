@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Numerics;
+using VisualEQ.ConverterCore;
 using VisualEQ.Database.Models;
 using VisualEQ.Engine;
 
@@ -89,14 +89,8 @@ namespace VisualEQ.SpawnSystem
             return Quaternion.CreateFromAxisAngle(new Vector3(0, 0, 1), angle);
         }
 
-        // Candidate idle-stance animation names, tried in order per-model. Classic EQ:
-        //   P01/P02/P03 — pose/passive (primary idle)
-        //   L01/L02/L03 — locomotion (walk/run) — falls through here so shared models like
-        //                 HOM/GNM (only L03) don't T-pose
-        //   O01         — idle emote (wave etc.) — some models have only this
-        //   STA/POS     — theoretical fallbacks, rarely present in classic
-        static readonly string[] SpawnAnimationCandidates = { "P01", "P02", "P03", "L01", "L02", "L03", "O01", "STA", "POS" };
-        static readonly HashSet<string> SpawnAnimations = new HashSet<string>(SpawnAnimationCandidates);
+        // The client whose files the models come from. Set by the controller.
+        public ClientAssets Assets { get; set; }
 
         public List<SpawnPoint> SpawnPoints { get; } = new List<SpawnPoint>();
         public SpawnPoint Selected { get; private set; }
@@ -260,41 +254,12 @@ namespace VisualEQ.SpawnSystem
 
             AniModel aniModel = null;
             bool isPlaceholder = false;
-            string chosenCode = null;
             List<string> triedCodes = null;
 
             if (npc != null)
-            {
-                triedCodes = RaceModelMapper.ResolveCandidates(npc.Race, npc.Gender).ToList();
-                chosenCode = ResolveChosenCode(triedCodes, availableModels, zoneName);
-
-                if (chosenCode != null)
-                {
-                    var textureIdx = npc.Texture;
-                    var helmIdx    = npc.HelmTexture;
-                    var faceIdx    = npc.Face;
-                    var cacheKey = (textureIdx | helmIdx | faceIdx) == 0
-                        ? chosenCode
-                        : $"{chosenCode}#{textureIdx}#{helmIdx}#{faceIdx}";
-                    if (!modelCache.TryGetValue(cacheKey, out aniModel))
-                    {
-                        try
-                        {
-                            aniModel = Loader.LoadCharacter(
-                                availableModels[chosenCode], chosenCode, SpawnAnimations,
-                                singleFrame: true,
-                                textureIndex: textureIdx,
-                                helmTextureIndex: helmIdx,
-                                faceIndex: faceIdx);
-                            modelCache[cacheKey] = aniModel;
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"[SpawnManager] Failed to load '{chosenCode}' (t={textureIdx} h={helmIdx} f={faceIdx}): {ex.Message}");
-                        }
-                    }
-                }
-            }
+                (aniModel, triedCodes) = LoadModel(
+                    npc.Race, npc.Gender, npc.Texture, npc.HelmTexture, npc.Face, record.Spawn,
+                    modelCache, availableModels, zoneName);
 
             if (aniModel == null)
             {
@@ -304,15 +269,14 @@ namespace VisualEQ.SpawnSystem
             if (aniModel == null) return (null, false, triedCodes);
 
             var pos = new Vector3(record.Spawn.Y, record.Spawn.X, record.Spawn.Z);
-            var idle = SpawnAnimationCandidates.FirstOrDefault(a => aniModel.AvailableAnimations.Contains(a)) ?? "";
             var sizeScale = ComputeScale(npc);
             var instance = new AniModelInstance(aniModel)
             {
-                Animation   = idle,
                 Rotation    = HeadingToRotation(record.Spawn.Heading),
                 Position    = pos,
                 Scale       = sizeScale,
                 RenderZBias = ComputeRenderZBias(pos, aniModel, sizeScale),
+                AnimationOffset = AnimationOffsetFor(record.Spawn),
             };
 
             engine.Add(instance);
@@ -364,7 +328,7 @@ namespace VisualEQ.SpawnSystem
                 {
                     var reason = kv.Value.Unmapped
                         ? "unmapped race"
-                        : $"no chr zip has any of [{kv.Value.TriedCodes}]";
+                        : $"no client file has any of [{kv.Value.TriedCodes}]";
                     Console.WriteLine($"  {kv.Value.Count,3}× race={kv.Key,-4} — {reason} (e.g. '{kv.Value.ExampleName}')");
                 }
             }
@@ -385,10 +349,10 @@ namespace VisualEQ.SpawnSystem
         }
 
         // Resolves a race's candidate list to a single chr code. Two-pass:
-        //   1) Prefer a candidate whose availableModels path is the zone's own chr zip.
+        //   1) Prefer a candidate that the zone's own character file declares.
         //   2) Fall back to the first candidate present in availableModels from any source.
         // Pass 1 disambiguates one-race-two-meshes cases (race 42 → WOL classic vs WOF
-        // Kunark scaled wolf) where BuildAvailableModels's cross-zone merge would otherwise
+        // Kunark scaled wolf) where borrowing models from other zones would otherwise
         // leak the wrong-region mesh into a zone that has its own variant.
         static string ResolveChosenCode(
             List<string> triedCodes,
@@ -398,11 +362,9 @@ namespace VisualEQ.SpawnSystem
             if (triedCodes == null || triedCodes.Count == 0) return null;
             if (!string.IsNullOrEmpty(zoneName))
             {
-                var zoneChr = $"{zoneName}_chr_oes.zip";
                 foreach (var candidate in triedCodes)
                 {
-                    if (availableModels.TryGetValue(candidate, out var path)
-                        && string.Equals(Path.GetFileName(path), zoneChr, StringComparison.OrdinalIgnoreCase))
+                    if (availableModels.TryGetValue(candidate, out var archive) && ClientAssets.IsOwn(archive, zoneName))
                     {
                         return candidate;
                     }
@@ -414,6 +376,42 @@ namespace VisualEQ.SpawnSystem
             }
             return null;
         }
+
+        // EmuAppearance in spawn2.animation. Every other value is shown standing.
+        const byte SittingAppearance = 1;
+
+        // Finds and loads the model an NPC looks like, sitting if its spawn point says so. The
+        // model is null when no client file has one for the race. GL thread only.
+        (AniModel Model, List<string> TriedCodes) LoadModel(
+            int race, int gender, int texture, int helmTexture, int face,
+            Spawn2 spawn,
+            Dictionary<string, AniModel> modelCache,
+            Dictionary<string, string> availableModels,
+            string zoneName)
+        {
+            var triedCodes = RaceModelMapper.ResolveCandidates(race, gender).ToList();
+            var code = ResolveChosenCode(triedCodes, availableModels, zoneName);
+            if (code == null) return (null, triedCodes);
+
+            var seated = spawn.Animation == SittingAppearance;
+            var cacheKey = $"{code}#{texture}#{helmTexture}#{face}#{seated}";
+            if (!modelCache.TryGetValue(cacheKey, out var model))
+            {
+                try
+                {
+                    modelCache[cacheKey] = model = Loader.LoadCharacter(
+                        Assets, availableModels[code], code, seated, texture, helmTexture, face);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[SpawnManager] Failed to load '{code}' (t={texture} h={helmTexture} f={face}): {ex.Message}");
+                }
+            }
+            return (model, triedCodes);
+        }
+
+        // Starts each spawn at another point of its animation, always the same one.
+        static float AnimationOffsetFor(Spawn2 spawn) => Math.Abs(spawn.Id % 97) * 0.13f;
 
         // Rebuild the AniModelInstance backing a SpawnPoint after a visual-affecting edit
         // (race / gender / size / texture / helm / face). Re-runs the same resolution
@@ -444,38 +442,10 @@ namespace VisualEQ.SpawnSystem
             if (sp == null || effective == null) return false;
 
             // Re-resolve chr code from the (possibly-changed) race + gender.
-            var triedCodes = RaceModelMapper.ResolveCandidates(effective.Race, effective.Gender).ToList();
-            string chosenCode = ResolveChosenCode(triedCodes, availableModels, zoneName);
-
-            AniModel newAniModel = null;
+            var (newAniModel, _) = LoadModel(
+                effective.Race, effective.Gender, effective.Texture, effective.HelmTexture, effective.Face, sp.Record.Spawn,
+                modelCache, availableModels, zoneName);
             bool isPlaceholder = false;
-
-            if (chosenCode != null)
-            {
-                var textureIdx = effective.Texture;
-                var helmIdx    = effective.HelmTexture;
-                var faceIdx    = effective.Face;
-                var cacheKey = (textureIdx | helmIdx | faceIdx) == 0
-                    ? chosenCode
-                    : $"{chosenCode}#{textureIdx}#{helmIdx}#{faceIdx}";
-                if (!modelCache.TryGetValue(cacheKey, out newAniModel))
-                {
-                    try
-                    {
-                        newAniModel = Loader.LoadCharacter(
-                            availableModels[chosenCode], chosenCode, SpawnAnimations,
-                            singleFrame: true,
-                            textureIndex: textureIdx,
-                            helmTextureIndex: helmIdx,
-                            faceIndex: faceIdx);
-                        modelCache[cacheKey] = newAniModel;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[SpawnManager] Refresh failed for '{chosenCode}' (t={textureIdx} h={helmIdx} f={faceIdx}): {ex.Message}");
-                    }
-                }
-            }
 
             if (newAniModel == null)
             {
@@ -497,14 +467,13 @@ namespace VisualEQ.SpawnSystem
 
             // Build the replacement instance carrying over position + rotation (and the
             // dirty-move state on SpawnPoint is unaffected since we don't touch Record).
-            var idle = SpawnAnimationCandidates.FirstOrDefault(a => newAniModel.AvailableAnimations.Contains(a)) ?? "";
             var newInstance = new AniModelInstance(newAniModel)
             {
-                Animation   = idle,
                 Rotation    = oldModel?.Rotation ?? Quaternion.Identity,
                 Position    = oldModel?.Position ?? new Vector3(0, 0, 0),
                 Scale       = newScale,
                 RenderZBias = ComputeRenderZBias(oldModel?.Position ?? Vector3.Zero, newAniModel, newScale),
+                AnimationOffset = AnimationOffsetFor(sp.Record.Spawn),
             };
 
             // Swap in the scene: remove old, add new. Two lists have to stay in sync —
@@ -548,82 +517,6 @@ namespace VisualEQ.SpawnSystem
                 Console.WriteLine(
                     $"[SpawnManager] Selected #{sp.Record.Spawn.Id} '{sp.Record.Spawn.SpawnGroupName}' — {npcName}");
             }
-        }
-
-        // Builds name → chr zip path map for a zone. For each model name we pick the
-        // chr zip where it has the most animation content (anims × 1000 + meshes), so
-        // that empty stubs in zone-specific chr zips don't shadow the fully-animated
-        // versions in global_chr. Ties are broken by scan order (zone first, then
-        // global*, then other), which lets zone-only models (DER/GHU/FPM/SHIP) still
-        // pick up the zone-specific mesh even if a decoded global zip has a same-name
-        // stub. Zone models with meshes-but-no-anims (SHIP, BOAT) win against any
-        // other zip that doesn't have the model at all.
-        internal static Dictionary<string, string> BuildAvailableModels(string zoneName, string dir)
-        {
-            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
-            {
-                Console.WriteLine($"[SpawnManager] Directory '{dir}' does not exist.");
-                return result;
-            }
-
-            var allChrZips = Directory.EnumerateFiles(dir, "*_chr_oes.zip").ToList();
-
-            string ZonePath()
-            {
-                var target = $"{zoneName}_chr_oes.zip";
-                return allChrZips.FirstOrDefault(p =>
-                    string.Equals(Path.GetFileName(p), target, StringComparison.OrdinalIgnoreCase));
-            }
-
-            bool IsGlobal(string p) => Path.GetFileName(p)
-                .StartsWith("global", StringComparison.OrdinalIgnoreCase);
-
-            var ordered = new List<string>();
-            var zonePath = ZonePath();
-            if (zonePath != null) ordered.Add(zonePath);
-            ordered.AddRange(allChrZips.Where(IsGlobal).OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
-            ordered.AddRange(allChrZips
-                .Where(p => p != zonePath && !IsGlobal(p))
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
-
-            // Zone-first, then richness. Zone chr wins for anything it declares —
-            // freporte's PRE (SirensBane) must not be overridden by overthere's PRE
-            // (Bloated Belly, higher anim count but a different visual variant of
-            // the same skeleton family). For models the zone does NOT declare,
-            // richness-wins across the remaining chr zips.
-            var bestScore = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var zoneLocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int zoneModels = 0, globalModels = 0, otherModels = 0;
-
-            foreach (var path in ordered)
-            {
-                var richness = Loader.GetCharacterModelRichness(path);
-                var isZone = path == zonePath;
-                int added = 0;
-                foreach (var kv in richness)
-                {
-                    // Zone-declared names are locked to the zone chr regardless of
-                    // any richer version another chr zip might carry.
-                    if (zoneLocked.Contains(kv.Key)) continue;
-                    if (bestScore.TryGetValue(kv.Key, out var cur) && cur >= kv.Value) continue;
-                    bestScore[kv.Key] = kv.Value;
-                    var wasNew = !result.ContainsKey(kv.Key);
-                    result[kv.Key] = path;
-                    if (isZone) zoneLocked.Add(kv.Key);
-                    if (wasNew) added++;
-                }
-
-                if (path == zonePath) zoneModels += added;
-                else if (IsGlobal(path)) globalModels += added;
-                else otherModels += added;
-            }
-
-            Console.WriteLine(
-                $"[SpawnManager] '{zoneName}' models: {result.Count} total " +
-                $"(zone-new={zoneModels}, global-new={globalModels}, other-new={otherModels})");
-            return result;
         }
     }
 }

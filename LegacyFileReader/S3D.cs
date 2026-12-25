@@ -10,33 +10,42 @@ using System.Text;
 
 namespace VisualEQ.LegacyFileReader
 {
-    public class S3D : IEnumerable<string>, IDisposable
+    // Reads an archive of the EverQuest client. Only its list of files stays in memory: the
+    // archive is opened again for each file that is asked for, so any number of them can be in
+    // use without holding file handles, and from several threads at once.
+    public class S3D : IEnumerable<string>
     {
         public readonly string Filename;
-        readonly Stream Fp;
-        readonly BinaryReader Br;
+        readonly string FilePath;
 
         readonly Dictionary<string, (uint Offset, uint Size)> Files = new Dictionary<string, (uint Offset, uint Size)>();
 
-        public S3D(string fn, Stream fp)
+        public S3D(string path)
         {
-            Filename = fn;
-            Fp = fp;
-            Br = new BinaryReader(fp);
+            FilePath = path;
+            Filename = Path.GetFileName(path);
+            using (var fp = OpenArchive())
+            using (var br = new BinaryReader(fp))
+                ReadDirectory(fp, br);
+        }
 
-            var offset = Br.ReadUInt32();
-            var magic = Br.ReadUInt32();
+        Stream OpenArchive() => new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+        void ReadDirectory(Stream fp, BinaryReader br)
+        {
+            var offset = br.ReadUInt32();
+            var magic = br.ReadUInt32();
             // Was Debug.Assert(magic == 0x20534650). Debug.Assert tears the process down
             // (no CLR exception hook, both console + game windows close instantly, no
             // entry in crash.log) — awful UX and impossible to recover from. Throw a real
             // exception so the caller's try/catch can report the failure gracefully.
             if (magic != 0x20534650)
                 throw new InvalidDataException(
-                    $"S3D/PFS header magic mismatch in '{fn}': got 0x{magic:X8}, expected 0x20534650 ('PFS ').");
+                    $"S3D/PFS header magic mismatch in '{Filename}': got 0x{magic:X8}, expected 0x20534650 ('PFS ').");
 
             fp.Position = offset;
-            var chunks = Enumerable.Range(0, Br.ReadInt32()).Select(
-                _ => (Crc: Br.ReadUInt32(), Offset: Br.ReadUInt32(), Size: Br.ReadUInt32())
+            var chunks = Enumerable.Range(0, br.ReadInt32()).Select(
+                _ => (Crc: br.ReadUInt32(), Offset: br.ReadUInt32(), Size: br.ReadUInt32())
             ).ToList();
 
             var dchunk = chunks.First(x => x.Crc == 0x61580AC9);
@@ -48,7 +57,7 @@ namespace VisualEQ.LegacyFileReader
                 if (!byCrc.ContainsKey(chunk.Crc))
                     byCrc[chunk.Crc] = (chunk.Offset, chunk.Size);
 
-            var dir = DecompressChunk(dchunk.Offset, dchunk.Size);
+            var dir = DecompressChunk(fp, br, dchunk.Offset, dchunk.Size);
             using (var dms = new MemoryStream(dir))
             {
                 using (var dbr = new BinaryReader(dms))
@@ -84,22 +93,22 @@ namespace VisualEQ.LegacyFileReader
         // A chunk is a run of zlib blocks, each with its compressed and inflated length in front.
         // The client (eqgfx_dx7.dll, FUN_10051e80) inflates each block in full and rejects damaged
         // ones. We also require the exact declared length, so no part of a file is left at zero.
-        byte[] DecompressChunk(uint offset, uint tsize)
+        byte[] DecompressChunk(Stream fp, BinaryReader br, uint offset, uint tsize)
         {
-            Fp.Position = offset;
+            fp.Position = offset;
             var arr = new byte[tsize];
             var off = 0;
             while (off < tsize)
             {
-                var bpos = Fp.Position;
+                var bpos = fp.Position;
                 InvalidDataException Bad(string why, Exception inner = null) => new InvalidDataException(
                     $"Damaged data in '{Filename}': the block at offset {bpos} {why}.", inner);
 
-                if (Fp.Length - bpos < 8)
+                if (fp.Length - bpos < 8)
                     throw Bad("is cut off by the end of the archive");
-                var dlen = Br.ReadUInt32();
-                var ilen = Br.ReadUInt32();
-                if (dlen > Fp.Length - Fp.Position)
+                var dlen = br.ReadUInt32();
+                var ilen = br.ReadUInt32();
+                if (dlen > fp.Length - fp.Position)
                     throw Bad("is cut off by the end of the archive");
                 if (ilen == 0 || ilen > tsize - off)
                     throw Bad($"declares {ilen} bytes where the file has {tsize - off} left");
@@ -108,7 +117,7 @@ namespace VisualEQ.LegacyFileReader
                 bool tooLong;
                 try
                 {
-                    using (var zs = new ZLibStream(new MemoryStream(Br.ReadBytes((int) dlen)), CompressionMode.Decompress))
+                    using (var zs = new ZLibStream(new MemoryStream(br.ReadBytes((int) dlen)), CompressionMode.Decompress))
                     {
                         // One Read can return less than asked for, so read until the block is full.
                         int n;
@@ -129,9 +138,17 @@ namespace VisualEQ.LegacyFileReader
             return arr;
         }
 
-        byte[] DecompressChunk((uint, uint) file) => DecompressChunk(file.Item1, file.Item2);
+        public byte[] this[string fn]
+        {
+            get
+            {
+                var file = Files[fn.ToLower()];
+                using (var fp = OpenArchive())
+                using (var br = new BinaryReader(fp))
+                    return DecompressChunk(fp, br, file.Offset, file.Size);
+            }
+        }
 
-        public byte[] this[string fn] => DecompressChunk(Files[fn.ToLower()]);
         public Stream Open(string fn) => new MemoryStream(this[fn.ToLower()], writable: false);
 
         public IEnumerator<string> GetEnumerator() => Files.Keys.GetEnumerator();
@@ -140,14 +157,5 @@ namespace VisualEQ.LegacyFileReader
         public bool Contains(string fn) => Files.ContainsKey(fn.ToLower());
 
         public IEnumerable<(string, byte[])> GetAllFiles() => Files.Keys.Select(fn => (fn, this[fn]));
-
-        // Closes the underlying file handle. The Converter previously leaked one file per
-        // S3D per decode — for a Velious zone (3-5 S3Ds) that's a modest handle leak, but
-        // it accumulates across a session and adds to the memory pressure that has been
-        // implicated in second-decode crashes on Parallels-VM installs.
-        public void Dispose()
-        {
-            Br?.Dispose();
-        }
     }
 }

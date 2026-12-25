@@ -231,8 +231,25 @@ namespace VisualEQ.LegacyFileReader
 
         readonly string StringHash;
 
-        internal readonly (string Name, object Fragment)[] Fragments;
-        readonly Dictionary<string, int> NameIndex = new Dictionary<string, int>();
+        // Where each fragment is and what it is called. The contents are parsed the first time
+        // somebody asks for them: opening a file for a single model, or only for its list of
+        // models, must not cost as much as reading all of it.
+        readonly (uint Type, string Name, long Start, uint Size)[] Index;
+        readonly object[] Parsed;
+        readonly Dictionary<string, List<int>> NameIndex = new Dictionary<string, List<int>>();
+        readonly object ParseLock = new object();
+        int Parsing; // the fragment being parsed; its references by name only look backwards
+
+        static readonly Dictionary<Type, uint> TypeCodes = new Dictionary<Type, uint>
+        {
+            [typeof(Fragment03)] = 0x03, [typeof(Fragment04)] = 0x04, [typeof(Fragment05)] = 0x05,
+            [typeof(Fragment10)] = 0x10, [typeof(Fragment11)] = 0x11, [typeof(Fragment12)] = 0x12,
+            [typeof(Fragment13)] = 0x13, [typeof(Fragment14)] = 0x14, [typeof(Fragment15)] = 0x15,
+            [typeof(Fragment1B)] = 0x1B, [typeof(Fragment1C)] = 0x1C, [typeof(Fragment22)] = 0x22,
+            [typeof(Fragment28)] = 0x28, [typeof(Fragment29)] = 0x29, [typeof(Fragment2A)] = 0x2A,
+            [typeof(Fragment2D)] = 0x2D, [typeof(Fragment2F)] = 0x2F, [typeof(Fragment30)] = 0x30,
+            [typeof(Fragment31)] = 0x31, [typeof(Fragment36)] = 0x36, [typeof(Fragment37)] = 0x37,
+        };
 
         public Wld(S3D s3d, string fn)
         {
@@ -255,7 +272,8 @@ namespace VisualEQ.LegacyFileReader
             while (Fp.Position % 4 != 0)
                 Fp.Position++;
 
-            Fragments = new (string, object)[fragCount];
+            Index = new (uint, string, long, uint)[fragCount];
+            Parsed = new object[fragCount];
 
             for (var i = 0; i < fragCount; ++i)
             {
@@ -263,63 +281,116 @@ namespace VisualEQ.LegacyFileReader
                 var type = Br.ReadUInt32();
                 var spos = Fp.Position;
                 var nr = Br.ReadInt32();
-                var name = nr <= 0 && type != 0x35 ? GetString(-nr) : "";
-
-                void Add<T>(T obj)
+                if (IsKnown(type))
                 {
-                    Fragments[i] = (name, obj);
-                    NameIndex[name] = i;
+                    var name = nr <= 0 && type != 0x35 ? GetString(-nr) : "";
+                    Index[i] = (type, name, Fp.Position, size);
+                    if (!NameIndex.TryGetValue(name, out var same))
+                        NameIndex[name] = same = new List<int>();
+                    same.Add(i);
                 }
-
-                //WriteLine($"Parsing fragment {i}, type 0x{type:X2} with size 0x{size:X} and name '{name}'");
-
-                switch (type)
+                else
                 {
-                    case 0x03: Add(Read03()); break;
-                    case 0x04: Add(Read04()); break;
-                    case 0x05: Add(Read05()); break;
-                    case 0x10: Add(Read10()); break;
-                    case 0x11: Add(Read11()); break;
-                    case 0x12: Add(Read12()); break;
-                    case 0x13: Add(Read13()); break;
-                    case 0x14: Add(Read14()); break;
-                    case 0x15: Add(Read15()); break;
-                    case 0x1B: Add(Read1B()); break;
-                    case 0x1C: Add(Read1C()); break;
-                    case 0x22: Add(Read22()); break;
-                    case 0x28: Add(Read28()); break;
-                    case 0x29: Add(Read29()); break;
-                    case 0x2A: Add(Read2A()); break;
-                    case 0x2D: Add(Read2D()); break;
-                    case 0x2F: Add(Read2F()); break;
-                    case 0x30: Add(Read30()); break;
-                    case 0x31: Add(Read31()); break;
-                    case 0x36: Add(Read36()); break;
-                    case 0x37: Add(Read37()); break;
-                    case 0x08:
-                    case 0x09:
-                    case 0x16:
-                    case 0x21:
-                    case 0x26: // TODO: Figure out -- totally unknown
-                    case 0x32:
-                    case 0x33:
-                    case 0x34: // TODO: Figure out -- totally unknown
-                    case 0x35:
-                        Add(new FragmentIgnored { Type = type });
-                        break;
-                    default:
-                        WriteLine($"Unhandled fragment type 0x{type:X02}");
-                        break;
+                    WriteLine($"Unhandled fragment type 0x{type:X02}");
+                    Index[i] = (type, null, Fp.Position, size);
                 }
-                Debug.Assert(Fp.Position <= spos + size); // Make sure we didn't read past the end of a fragment
                 Fp.Position = spos + size;
             }
         }
 
-        public IEnumerable<(string Name, T Fragment)> GetFragments<T>() => Fragments.Where(x => x.Fragment is T).Select(x => (x.Name, (T)x.Fragment));
+        static bool IsKnown(uint type) => TypeCodes.ContainsValue(type) || IsIgnored(type);
+
+        static bool IsIgnored(uint type)
+        {
+            switch (type)
+            {
+                case 0x08:
+                case 0x09:
+                case 0x16:
+                case 0x21:
+                case 0x26: // TODO: Figure out -- totally unknown
+                case 0x32:
+                case 0x33:
+                case 0x34: // TODO: Figure out -- totally unknown
+                case 0x35:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        object GetFragment(int i)
+        {
+            lock (ParseLock)
+                return Parsed[i] ?? (Parsed[i] = Parse(i));
+        }
+
+        object Parse(int i)
+        {
+            var (type, _, start, size) = Index[i];
+            Fp.Position = start;
+            Parsing = i;
+            var fragment = Parse(type);
+            Debug.Assert(Fp.Position <= start - 4 + size); // Make sure we didn't read past the end of a fragment
+            return fragment;
+        }
+
+        object Parse(uint type)
+        {
+            switch (type)
+            {
+                case 0x03: return Read03();
+                case 0x04: return Read04();
+                case 0x05: return Read05();
+                case 0x10: return Read10();
+                case 0x11: return Read11();
+                case 0x12: return Read12();
+                case 0x13: return Read13();
+                case 0x14: return Read14();
+                case 0x15: return Read15();
+                case 0x1B: return Read1B();
+                case 0x1C: return Read1C();
+                case 0x22: return Read22();
+                case 0x28: return Read28();
+                case 0x29: return Read29();
+                case 0x2A: return Read2A();
+                case 0x2D: return Read2D();
+                case 0x2F: return Read2F();
+                case 0x30: return Read30();
+                case 0x31: return Read31();
+                case 0x36: return Read36();
+                case 0x37: return Read37();
+                default: return IsIgnored(type) ? new FragmentIgnored { Type = type } : null;
+            }
+        }
+
+        // Every fragment, parsed. For dumps.
+        internal IEnumerable<(string Name, object Fragment)> AllFragments() =>
+            Enumerable.Range(0, Index.Length).Select(i => (Index[i].Name, GetFragment(i)));
+
+        // The names alone, without parsing anything.
+        public IEnumerable<string> GetNames<T>()
+        {
+            var type = TypeCodes[typeof(T)];
+            return Index.Where(x => x.Type == type).Select(x => x.Name);
+        }
+
+        public IEnumerable<(string Name, T Fragment)> GetFragments<T>() => GetFragments<T>(_ => true);
+
+        // Only parses the fragments whose name is wanted.
+        public IEnumerable<(string Name, T Fragment)> GetFragments<T>(Func<string, bool> wanted)
+        {
+            var type = TypeCodes[typeof(T)];
+            for (var i = 0; i < Index.Length; ++i)
+                if (Index[i].Type == type && wanted(Index[i].Name))
+                    yield return (Index[i].Name, (T)GetFragment(i));
+        }
+
+        public bool HasFragment<T>(string name) =>
+            NameIndex.TryGetValue(name, out var same) && Index[same[same.Count - 1]].Type == TypeCodes[typeof(T)];
 
         public T GetFragment<T>(string name) where T : class =>
-            NameIndex.ContainsKey(name) && Fragments[NameIndex[name]].Fragment is T frag ? frag : null;
+            HasFragment<T>(name) ? (T)GetFragment(NameIndex[name][NameIndex[name].Count - 1]) : null;
 
         Fragment03 Read03() =>
             new Fragment03
@@ -615,19 +686,31 @@ namespace VisualEQ.LegacyFileReader
 
         Reference<T> ReadRef<T>() where T : class => Br.ReadRef<T>(this);
 
+        // A reference by name means the last fragment of that name before the one that holds it.
         public int PreResolveRef(int reference)
         {
             if (reference > 0) return reference;
-            var name = GetString(-reference);
-            return NameIndex.ContainsKey(name) ? NameIndex[name] + 1 : reference;
+            if (!NameIndex.TryGetValue(GetString(-reference), out var same)) return reference;
+            var pos = same.BinarySearch(Parsing);
+            if (pos < 0) pos = ~pos;
+            return pos > 0 ? same[pos - 1] + 1 : reference;
         }
 
-        public string GetReferenceName(int reference) => reference > 0 ? Fragments[reference - 1].Name : GetString(-reference);
-        public object GetReference(int reference) => reference > 0 ? Fragments[reference - 1].Fragment : GetString(-reference);
+        public string GetReferenceName(int reference) => reference > 0 ? Index[reference - 1].Name : GetString(-reference);
+        public object GetReference(int reference) => reference > 0 ? GetFragment(reference - 1) : GetString(-reference);
 
-        string ReadDecodeString(int size) => Encoding.ASCII.GetString(Br.ReadBytes(size).Select((x, i) => (byte)(x ^ StringHashKey[i % 8])).ToArray());
+        string ReadDecodeString(int size)
+        {
+            var data = Br.ReadBytes(size);
+            for (var i = 0; i < data.Length; ++i)
+                data[i] ^= StringHashKey[i % 8];
+            return Encoding.ASCII.GetString(data);
+        }
 
-        string GetString(int pos) => StringHash.Substring(pos).Split('\0', 2)[0];
-        string GetString(uint pos) => GetString((int)pos);
+        string GetString(int pos)
+        {
+            var end = StringHash.IndexOf('\0', pos);
+            return end < 0 ? StringHash.Substring(pos) : StringHash.Substring(pos, end - pos);
+        }
     }
 }

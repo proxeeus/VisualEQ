@@ -5,8 +5,6 @@ using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.Serialization;
-using System.Security.Cryptography;
-using ImageLib;
 using MoreLinq;
 using VisualEQ.Common;
 using VisualEQ.LegacyFileReader;
@@ -22,12 +20,14 @@ namespace VisualEQ.ConverterCore
         Characters
     }
 
+    // Turns the client's files into the scene chunks VisualEQ works with (OESZone, OESCharacter).
+    // The app keeps the result in memory, see ClientAssets. Convert() writes it to a zip
+    // instead, for ConverterApp and the tools that read such zips.
     public class Converter
     {
         public string BasePath;
 
-        // Directory where `{name}_oes.zip` outputs are written. Defaults to the process CWD,
-        // preserving the original behaviour used by ConverterApp/Program.cs.
+        // Directory where Convert() writes `{name}_oes.zip`.
         public string OutputPath;
 
         Dictionary<(string, string), string> TextureMap;
@@ -42,39 +42,27 @@ namespace VisualEQ.ConverterCore
 
         string OutputZip(string name) => Path.Combine(OutputPath, $"{name}_oes.zip");
 
-        // Where a conversion writes until it is complete. The name doesn't match the
-        // "*_oes.zip" the app looks for, so a half-written zip is never listed or loaded.
+        // Where a conversion writes until it is complete.
         string PartialZip(string name) => OutputZip(name) + ".partial";
 
-        // Short names of the zones in BasePath that Convert() can turn into a zone and that
-        // miss their zone zip, or their character zip while the client has characters for
-        // them. Opens every .eqg without a zip to tell zones from model archives, so call it
-        // off the render thread.
-        public List<string> FindUndecodedZones()
-        {
-            var names = FindFiles("*_obj.s3d")
+        // Short names of the zones in BasePath that BuildZone() can build. Opens every .eqg to
+        // tell zones from model archives (the Trilogy client has none).
+        public List<string> FindZones() =>
+            FindFiles("*_obj.s3d")
                 .Select(fn => fn.Substring(0, fn.Length - "_obj.s3d".Length))
                 // cobaltscar_2_obj.s3d is a second object archive of cobaltscar, not a zone.
                 .Where(name => Exists($"{name}.s3d"))
-                .Concat(FindFiles("*.eqg")
-                    .Select(Path.GetFileNameWithoutExtension)
-                    .Where(name => File.Exists(OutputZip(name)) || IsEqgZone(name)));
-
-            return names
+                .Concat(FindFiles("*.eqg").Select(Path.GetFileNameWithoutExtension).Where(IsEqgZone))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Where(name => !File.Exists(OutputZip(name))
-                               || (!File.Exists(OutputZip($"{name}_chr")) && FindFiles($"{name}_chr*.s3d").Count > 0))
                 .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-        }
 
         bool IsEqgZone(string name)
         {
             if (Exists($"{name}.zon")) return true;
             try
             {
-                using (var eqg = new S3D($"{name}.eqg", File.OpenRead(Filename($"{name}.eqg"))))
-                    return eqg.Contains($"{name}.zon");
+                return new S3D(Filename($"{name}.eqg")).Contains($"{name}.zon");
             }
             catch (Exception ex)
             {
@@ -83,18 +71,26 @@ namespace VisualEQ.ConverterCore
             }
         }
 
-        // The zip gets its final name only once it is complete: a conversion that fails or is
-        // cut short by closing the app leaves the zone undecoded instead of a broken zip that
-        // every later run would skip as already done.
+        // The zip gets its final name only once it is complete, so a conversion that fails or is
+        // cut short never leaves a broken one behind.
         public ConvertedType Convert(string name)
         {
             var partial = PartialZip(name);
             try
             {
-                var type = ConvertToPartial(name);
-                if (type != ConvertedType.None)
-                    File.Move(partial, OutputZip(name), overwrite: true);
-                return type;
+                OESChunk root;
+                using (var zip = ZipFile.Open(partial, ZipArchiveMode.Create))
+                {
+                    root = name.EndsWith("_chr")
+                        ? BuildCharacters(name, new ZipTextures(zip))
+                        : (OESChunk)BuildZone(name, new ZipTextures(zip));
+                    if (root != null)
+                        using (var entry = zip.CreateEntry("main.oes", CompressionLevel.Optimal).Open())
+                            OESFile.Write(entry, root);
+                }
+                if (root == null) return ConvertedType.None;
+                File.Move(partial, OutputZip(name), overwrite: true);
+                return root is OESZone ? ConvertedType.Zone : ConvertedType.Characters;
             }
             finally
             {
@@ -102,279 +98,215 @@ namespace VisualEQ.ConverterCore
             }
         }
 
-        ConvertedType ConvertToPartial(string name)
-        {
-            if (name.EndsWith("_chr"))
-                return ConvertCharacters(name) ? ConvertedType.Characters : ConvertedType.None;
-            if (ConvertWldZone(name) || ConvertEqgZone(name))
-                return ConvertedType.Zone;
-            return ConvertedType.None;
-        }
+        // The zone's geometry, objects, lights and liquids, or null when the client doesn't have it.
+        public OESZone BuildZone(string name, ITextureStore textures) =>
+            BuildWldZone(name, textures) ?? BuildEqgZone(name, textures);
 
-        bool ConvertWldZone(string name)
+        OESZone BuildWldZone(string name, ITextureStore textures)
         {
             var fns = FindFiles($"{name}.s3d").Concat(FindFiles($"{name}_*.s3d")).Where(fn => !fn.Contains("_chr")).ToList();
-            if (!fns.Contains($"{name}_obj.s3d")) return false;
-
-            var s3ds = fns.Select(fn => new S3D(fn, File.OpenRead(Filename(fn)))).ToList();
-            try
-            {
-                return ConvertWldZoneCore(name, s3ds);
-            }
-            finally
-            {
-                foreach (var s3d in s3ds) s3d.Dispose();
-            }
+            if (!fns.Contains($"{name}_obj.s3d")) return null;
+            return BuildWldZone(name, fns.Select(fn => new S3D(Filename(fn))).ToList(), textures);
         }
 
-        bool ConvertWldZoneCore(string name, List<S3D> s3ds)
+        OESZone BuildWldZone(string name, List<S3D> s3ds, ITextureStore textures)
         {
             var wlds = s3ds.Select(s3d => s3d.Where(fn => fn.EndsWith(".wld")).Select(fn => new Wld(s3d, fn)))
                 .SelectMany(x => x).ToList();
+
+            var texs = wlds
+                .Select(x =>
+                    x.GetFragments<Fragment03>().Select(y => y.Fragment.Filenames.Select(z => (x.S3D, z))))
+                .SelectMany(x => x).SelectMany(x => x).Distinct();
+            TextureMap = texs.Select(x => ((x.Item1.Filename, x.Item2), textures.Add(x.Item1, x.Item2)))
+                .ToDictionary(t => t.Item1, t => t.Item2);
+
+            var zone = new OESZone(name);
 
             foreach (var wld in wlds)
             {
-                WriteLine($"<h1>{wld.Filename}</h1>");
-                WriteLine("<il>");
-                Debugging.OutputHTML(wld);
-                WriteLine("</il>");
+                if (wld.Filename != name + ".wld") continue;
+                CreateMeshAndSkin(
+                    wld, zone,
+                    wld.GetFragments<Fragment36>().Select(mesh => new MeshPiece(mesh.Fragment))
+                );
+                break;
             }
 
-            var zn = PartialZip(name);
-            if (File.Exists(zn)) File.Delete(zn);
-            using (var zip = ZipFile.Open(zn, ZipArchiveMode.Create))
+            var objMap = new Dictionary<string, OESObject>();
+            foreach (var wld in wlds)
             {
-                var texs = wlds
-                    .Select(x =>
-                        x.GetFragments<Fragment03>().Select(y => y.Fragment.Filenames.Select(z => (x.S3D, z))))
-                    .SelectMany(x => x).SelectMany(x => x).Distinct();
-                // Serial texture pass: ConvertTexture already serializes the zip write via
-                // lock(zip), so parallelism only bought us image-decode concurrency at the
-                // cost of holding N decoded Images resident simultaneously. Under memory
-                // pressure (Parallels VM + already-cached zone geometry) that peak was
-                // implicated in second-decode crashes. Serial = one Image at a time.
-                TextureMap = texs.Select(x => ((x.Item1.Filename, x.Item2), ConvertTexture(x.Item1, zip, x.Item2)))
-                    .ToDictionary(t => t.Item1, t => t.Item2);
+                if (wld.Filename == name + ".wld") continue;
 
-                var zone = new OESZone(name);
-
-                foreach (var wld in wlds)
+                // Walk Fragment14 (ACTORDEFs), not raw Fragment36s. Fragment15 instances
+                // reference actors by name — for static Fragment2D actors (BALLISTAE,
+                // CBTENT101, ...) that used to map 1:1 to a Fragment36 name, but Kunark+
+                // introduced skeletal-static actors (TREE102, WARDPINE101, ...) where a
+                // single ACTORDEF composes a Fragment11 skeleton with several bone-
+                // attached Fragment36 branch/trunk meshes. The old converter, keyed by
+                // Fragment36 name (TR102BR10, TR102TNK1, ...), never matched the
+                // TREE102_ACTORDEF the instance pointed at — so every Kunark tree was
+                // silently skipped. LANTERN resolves this the same way via Actor.cs +
+                // ObjectInstance.cs (see reference-lantern-extractor memory).
+                foreach (var (actorName, actor) in wld.GetFragments<Fragment14>())
                 {
-                    if (wld.Filename != name + ".wld") continue;
-                    CreateMeshAndSkin(
-                        wld, zip, zone,
-                        wld.GetFragments<Fragment36>().Select(mesh => new MeshPiece(mesh.Fragment))
-                    );
-                    break;
-                }
+                    var objname = actorName;
+                    if (objname.EndsWith("_ACTORDEF"))
+                        objname = objname.Substring(0, objname.Length - "_ACTORDEF".Length);
+                    if (string.IsNullOrEmpty(objname) || objMap.ContainsKey(objname)) continue;
 
-                var objMap = new Dictionary<string, OESObject>();
-                foreach (var wld in wlds)
-                {
-                    if (wld.Filename == name + ".wld") continue;
-
-                    // Walk Fragment14 (ACTORDEFs), not raw Fragment36s. Fragment15 instances
-                    // reference actors by name — for static Fragment2D actors (BALLISTAE,
-                    // CBTENT101, ...) that used to map 1:1 to a Fragment36 name, but Kunark+
-                    // introduced skeletal-static actors (TREE102, WARDPINE101, ...) where a
-                    // single ACTORDEF composes a Fragment11 skeleton with several bone-
-                    // attached Fragment36 branch/trunk meshes. The old converter, keyed by
-                    // Fragment36 name (TR102BR10, TR102TNK1, ...), never matched the
-                    // TREE102_ACTORDEF the instance pointed at — so every Kunark tree was
-                    // silently skipped. LANTERN resolves this the same way via Actor.cs +
-                    // ObjectInstance.cs (see reference-lantern-extractor memory).
-                    foreach (var (actorName, actor) in wld.GetFragments<Fragment14>())
+                    var pieces = new List<MeshPiece>();
+                    foreach (var r in actor.References)
                     {
-                        var objname = actorName;
-                        if (objname.EndsWith("_ACTORDEF"))
-                            objname = objname.Substring(0, objname.Length - "_ACTORDEF".Length);
-                        if (string.IsNullOrEmpty(objname) || objMap.ContainsKey(objname)) continue;
-
-                        var pieces = new List<MeshPiece>();
-                        foreach (var r in actor.References)
+                        if (r.Value is Fragment2D f2d)
                         {
-                            if (r.Value is Fragment2D f2d)
-                            {
-                                var mesh36 = f2d.Reference.Value;
-                                if (mesh36?.TextureListReference.Value != null)
-                                    pieces.Add(new MeshPiece(mesh36));
-                            }
-                            else if (r.Value is Fragment11 f11)
-                            {
-                                pieces.AddRange(BakeSkeletalObjectPieces(f11));
-                            }
+                            var mesh36 = f2d.Reference.Value;
+                            if (mesh36?.TextureListReference.Value != null)
+                                pieces.Add(new MeshPiece(mesh36));
                         }
-                        if (pieces.Count == 0) continue;
-
-                        var obj = new OESObject(objname);
-                        CreateMeshAndSkin(wld, zip, obj, pieces);
-                        objMap[objname] = obj;
-                        zone.Add(obj);
-                    }
-                }
-
-                foreach (var wld in wlds)
-                {
-                    if (wld.Filename == name + ".wld") continue;
-
-                    foreach (var (instname, instance) in wld.GetFragments<Fragment15>())
-                    {
-                        var objname = instance.Reference.Value?.Replace("_ACTORDEF", "");
-                        if (objname == null || !objMap.ContainsKey(objname)) continue;
-                        var rot = Quaternion.CreateFromAxisAngle(new Vector3(0, 0, 1), instance.Rotation.Z) *
-                                  Quaternion.CreateFromAxisAngle(new Vector3(0, 1, 0), instance.Rotation.Y) *
-                                  Quaternion.CreateFromAxisAngle(new Vector3(1, 0, 0), instance.Rotation.X);
-                        zone.Add(new OESInstance(objMap[objname], instance.Position, instance.Scale, rot));
-
-                        // Transform each region defined in the object's local space into
-                        // world space for this instance, and emit onto the zone. Rotation
-                        // + scale + translation, then re-AABB the 8 corners so the world
-                        // AABB is still axis-aligned. Query API only cares about world XY.
-                        var obj = objMap[objname];
-                        var xform = Matrix4x4.CreateScale(instance.Scale) *
-                                    Matrix4x4.CreateFromQuaternion(rot) *
-                                    Matrix4x4.CreateTranslation(instance.Position);
-                        foreach (var lr in obj.Find<OESRegion>())
+                        else if (r.Value is Fragment11 f11)
                         {
-                            var (wMin, wMax) = TransformAabb(lr.Min, lr.Max, xform);
-                            zone.Add(new OESRegion(lr.Name, lr.Kind, wMin, wMax));
+                            pieces.AddRange(BakeSkeletalObjectPieces(f11));
                         }
                     }
+                    if (pieces.Count == 0) continue;
+
+                    var obj = new OESObject(objname);
+                    CreateMeshAndSkin(wld, obj, pieces);
+                    objMap[objname] = obj;
+                    zone.Add(obj);
                 }
-
-                var lights = wlds.FirstOrDefault(x => x.Filename == "lights.wld");
-                if (lights != null)
-                {
-                    var fragments = lights.GetFragments<Fragment28>();
-                    if (fragments != null && fragments.Count() > 0)
-                    {
-                        foreach (var lf in fragments)
-                        {
-                            var light = lf.Fragment;
-                            var sl = light.Reference.Value.Reference.Value;
-                            zone.Add(new OESLight(light.Pos, sl.Color, light.Radius, sl.Attenuation ?? 200));
-                        }
-                    }
-                }
-
-
-
-                OESFile.Write(zip.CreateEntry("main.oes", CompressionLevel.Optimal).Open(), zone);
             }
 
-            return true;
+            foreach (var wld in wlds)
+            {
+                if (wld.Filename == name + ".wld") continue;
+
+                foreach (var (instname, instance) in wld.GetFragments<Fragment15>())
+                {
+                    var objname = instance.Reference.Value?.Replace("_ACTORDEF", "");
+                    if (objname == null || !objMap.ContainsKey(objname)) continue;
+                    var rot = Quaternion.CreateFromAxisAngle(new Vector3(0, 0, 1), instance.Rotation.Z) *
+                              Quaternion.CreateFromAxisAngle(new Vector3(0, 1, 0), instance.Rotation.Y) *
+                              Quaternion.CreateFromAxisAngle(new Vector3(1, 0, 0), instance.Rotation.X);
+                    zone.Add(new OESInstance(objMap[objname], instance.Position, instance.Scale, rot));
+
+                    // Transform each region defined in the object's local space into
+                    // world space for this instance, and emit onto the zone. Rotation
+                    // + scale + translation, then re-AABB the 8 corners so the world
+                    // AABB is still axis-aligned. Query API only cares about world XY.
+                    var obj = objMap[objname];
+                    var xform = Matrix4x4.CreateScale(instance.Scale) *
+                                Matrix4x4.CreateFromQuaternion(rot) *
+                                Matrix4x4.CreateTranslation(instance.Position);
+                    foreach (var lr in obj.Find<OESRegion>())
+                    {
+                        var (wMin, wMax) = TransformAabb(lr.Min, lr.Max, xform);
+                        zone.Add(new OESRegion(lr.Name, lr.Kind, wMin, wMax));
+                    }
+                }
+            }
+
+            var lights = wlds.FirstOrDefault(x => x.Filename == "lights.wld");
+            if (lights != null)
+            {
+                var fragments = lights.GetFragments<Fragment28>();
+                if (fragments != null && fragments.Count() > 0)
+                {
+                    foreach (var lf in fragments)
+                    {
+                        var light = lf.Fragment;
+                        var sl = light.Reference.Value.Reference.Value;
+                        zone.Add(new OESLight(light.Pos, sl.Color, light.Radius, sl.Attenuation ?? 200));
+                    }
+                }
+            }
+
+
+            return zone;
         }
 
-        bool ConvertCharacters(string name)
+        // Every character of an archive set with every idle animation, for Convert().
+        OESRoot BuildCharacters(string name, ITextureStore textures)
         {
-            var fns = FindFiles($"{name}*.s3d").ToList();
-            if (fns.Count == 0) return false;
-
-            var s3ds = fns.Select(fn => new S3D(fn, File.OpenRead(Filename(fn)))).ToList();
-            // Zone chr files (freporte_chr, qeynos_chr, ...) declare skeletons like
-            // FPM/QCF/QCM/FEM/etc. whose animation tracks (Fragment13) actually live
-            // in global_chr.wld under the ELM/ELF donor prefix — the classic client
-            // cross-resolves at runtime via animationsources.txt. Without injecting
-            // global_chr here, our AnimationSources map lookup in GenerateAnimatedMeshes
-            // silently misses every alt-model track, and FPM/QCF/QCM end up baked with
-            // ONLY a bind pose → T-pose / stiff at runtime. Mirrors LANTERN's
-            // ArchiveExtractor.ExtractArchiveCharacters `WldToInject` pattern.
-            var injectionS3ds = new List<S3D>();
-            if (!string.Equals(name, "global_chr", StringComparison.OrdinalIgnoreCase)
-                && Exists("global_chr.s3d"))
-            {
-                injectionS3ds.Add(new S3D("global_chr.s3d", File.OpenRead(Filename("global_chr.s3d"))));
-            }
-            try
-            {
-                return ConvertCharactersCore(name, s3ds, injectionS3ds);
-            }
-            finally
-            {
-                foreach (var s3d in s3ds) s3d.Dispose();
-                foreach (var s3d in injectionS3ds) s3d.Dispose();
-            }
-        }
-
-        bool ConvertCharactersCore(string name, List<S3D> s3ds, List<S3D> injectionS3ds)
-        {
-            var wlds = s3ds.Select(s3d => s3d.Where(fn => fn.EndsWith(".wld")).Select(fn => new Wld(s3d, fn)))
-                .SelectMany(x => x).ToList();
-
-            // Injection WLDs — never processed for Fragment14 (we don't want global_chr's
-            // characters showing up inside freporte_chr's output), only consulted by
-            // GenerateAnimatedMeshes for extra Fragment13 track lookups.
-            var injectionWlds = injectionS3ds
-                .SelectMany(s3d => s3d.Where(fn => fn.EndsWith(".wld")).Select(fn => new Wld(s3d, fn)))
+            var fns = FindFiles($"{name}*.s3d");
+            if (fns.Count == 0) return null;
+            var donors = DonorNames
+                .Where(x => !string.Equals(x, name, StringComparison.OrdinalIgnoreCase) && Exists($"{x}.s3d"))
+                .Select(x => new CharacterArchive(x, new[] { Filename($"{x}.s3d") }, Enumerable.Empty<CharacterArchive>))
                 .ToList();
+            var archive = new CharacterArchive(name, fns.Select(Filename), () => donors);
 
-            foreach (var wld in wlds)
+            var root = new OESRoot();
+            foreach (var (wld, aname, actor) in archive.Actors())
             {
-                WriteLine($"<h1>{wld.Filename}</h1>");
-                WriteLine("<il>");
-                Debugging.OutputHTML(wld);
-                WriteLine("</il>");
+                var model = BuildCharacter(archive, wld, aname, actor, textures, AnimationPlan.Everything);
+                if (model != null) root.Add(model);
             }
-            if (injectionWlds.Count > 0)
-                WriteLine($"[Converter] {name}: injecting {injectionWlds.Count} donor WLD(s) for animation-source lookup");
+            return root;
+        }
 
-            var zn = PartialZip(name);
-            if (File.Exists(zn)) File.Delete(zn);
-            using (var zip = ZipFile.Open(zn, ZipArchiveMode.Create))
+        // Zone chr files (freporte_chr, qeynos_chr, ...) declare skeletons like
+        // FPM/QCF/QCM/FEM/etc. whose animation tracks (Fragment13) actually live
+        // in global_chr.wld under the ELM/ELF donor prefix, and the client
+        // resolves them across files (eqgame.exe 0x48dbb9). Without global_chr
+        // as a donor, FPM/QCF/QCM end up with ONLY a bind pose: a T-pose.
+        //
+        // global3_chr has no models at all, only what was added to those shared skeletons later:
+        // the sitting idle P07, for one.
+        public static readonly string[] DonorNames = { "global_chr", "global3_chr" };
+
+        const string ActorSuffix = "_ACTORDEF";
+
+        public static string CharacterName(string actorName) =>
+            actorName.EndsWith(ActorSuffix, StringComparison.Ordinal)
+                ? actorName.Substring(0, actorName.Length - ActorSuffix.Length)
+                : actorName;
+
+        // Null when the model is damaged: one bad actor must not cost the others of its archive.
+        public static OESCharacter BuildCharacter(
+            CharacterArchive archive, Wld wld, string aname, Fragment14 actor, ITextureStore textures, AnimationPlan plan)
+        {
+            var model = new OESCharacter(CharacterName(aname));
+            try
             {
-                var root = new OESRoot();
-                foreach (var wld in wlds)
-                    foreach (var (aname, actor) in wld.GetFragments<Fragment14>())
+                var skin = new OESSkin();
+                model.Add(skin);
+                foreach (var elem in actor.References)
+                    switch (elem.Value)
                     {
-                        // Per-model try/catch so one bad actor doesn't kill the whole zip
-                        // (fragment errors used to escape all the way out of the `using`, which
-                        // still flushed the partial zip on Dispose but skipped main.oes writing
-                        // — silent load failure at runtime, every NPC in the zone rendered as
-                        // the placeholder ORC). Log and drop the model instead; other models
-                        // in the same chr still make it into main.oes.
-                        var model = new OESCharacter(aname.Substring(0, aname.Length - "_ACTORDEF".Length));
-                        try
-                        {
-                            var skin = new OESSkin();
-                            model.Add(skin);
-                            foreach (var elem in actor.References)
-                                switch (elem.Value)
-                                {
-                                    case Fragment11 f11:
-                                        GenerateAnimatedMeshes(wld, zip, model, skin, f11.Reference.Value, injectionWlds);
-                                        break;
-                                    case Fragment2D f2d:
-                                        // Non-skeletal actor (BOAT, SHIP, EYE, ...). The Fragment14
-                                        // references a Fragment2D directly, which points at a
-                                        // Fragment36 static mesh. Emit it as a single-frame animated
-                                        // mesh so the runtime loader still finds a bind pose under
-                                        // `animations[""]`.
-                                        if (f2d.Reference.Value is Fragment36 f36)
-                                            GenerateStaticMesh(wld, zip, model, skin, f36);
-                                        else
-                                            WriteLine($"[Converter] Fragment2D on '{aname}' resolved to null Fragment36");
-                                        break;
-                                    default:
-                                        WriteLine($"Unknown reference from 0x14 fragment on '{aname}' to {elem.Value}");
-                                        break;
-                                }
-                            root.Add(model);
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"[Converter] Skipping character '{model.Name}' in {aname}: {ex.GetType().Name}: {ex.Message}");
-                        }
+                        case Fragment11 f11:
+                            GenerateAnimatedMeshes(wld, textures, model, skin, f11.Reference.Value, archive.Donors, plan);
+                            break;
+                        case Fragment2D f2d:
+                            // Non-skeletal actor (BOAT, SHIP, EYE, ...). The Fragment14
+                            // references a Fragment2D directly, which points at a
+                            // Fragment36 static mesh. Emit it as a single-frame animated
+                            // mesh so the runtime loader still finds a bind pose under
+                            // `animations[""]`.
+                            if (f2d.Reference.Value is Fragment36 f36)
+                                GenerateStaticMesh(wld, textures, model, skin, f36);
+                            else
+                                WriteLine($"[Converter] Fragment2D on '{aname}' resolved to null Fragment36");
+                            break;
+                        default:
+                            WriteLine($"Unknown reference from 0x14 fragment on '{aname}' to {elem.Value}");
+                            break;
                     }
-                OESFile.Write(zip.CreateEntry("main.oes", CompressionLevel.Optimal).Open(), root);
+                return model;
             }
-
-            return true;
+            catch (Exception ex)
+            {
+                WriteLine($"[Converter] Skipping character '{model.Name}' in {archive.Name}: {ex.GetType().Name}: {ex.Message}");
+                return null;
+            }
         }
 
         class AniTreePrecursor
         {
             public uint Index;
             public (Quaternion Rotate, Vector3 Translate, float Scale)[] Frames;
+            public uint? FrameTime; // milliseconds
             public AniTreePrecursor[] Children;
         }
 
@@ -472,29 +404,29 @@ namespace VisualEQ.ConverterCore
             { "PRI", "TRK" },
         };
 
-        // Animation prefixes VisualEQ actually renders at runtime — the spawn
-        // editor is idle-only, so we drop combat/social/damage/etc. animations
-        // at bake time. Each anim we keep means ~one OESAnimationBuffer per
-        // mesh (vertex counts × float per anim frame); pulling in the ~35 anims
-        // LANTERN's animationsources gives us was inflating global_chr's OES
-        // from ~100 MB to ~260 MB, tanking zone-load time and BuildAvailable-
-        // Models. If you need combat animations for a preview / debug tool,
-        // widen this set and re-decode. `""` is the bind pose and is always
-        // emitted separately.
-        static readonly HashSet<string> BakedAnimationPrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        static IReadOnlyCollection<string> AvailableAnimations(
+            Wld wld, string modelName, Fragment10 f10, IReadOnlyList<Wld> donors, IEnumerable<string> candidates)
         {
-            "P01", "P02", "P03",
-            "L01", "L02", "L03",
-            "O01",
-            "STA", "POS",
-        };
+            var rootNames = new List<string> { f10.Tracks[0].PieceTrack.Name };
+            if (AnimationSources.TryGetValue(modelName, out var altModel) && rootNames[0].Contains(modelName))
+                rootNames.Add(rootNames[0].Replace(modelName, altModel));
+            var files = new[] { wld }.Concat(donors).ToList();
+            return candidates
+                .Where(prefix => rootNames.Any(root => files.Any(file => file.HasFragment<Fragment13>(prefix + root))))
+                .ToList();
+        }
 
-        void GenerateAnimatedMeshes(Wld wld, ZipArchive zip, OESCharacter model, OESSkin skin, Fragment10 f10, List<Wld> injectionWlds = null)
+        // How many idle animations and how many meshes a character has, without building it.
+        internal static (int Animations, int Meshes) Inspect(CharacterArchive archive, Wld wld, string modelName, Fragment14 actor)
         {
-            var prefixes = new List<string> { "" };
-            var rootName = f10.Tracks[0].PieceTrack.Name;
-            injectionWlds = injectionWlds ?? new List<Wld>();
+            foreach (var elem in actor.References)
+                if (elem.Value is Fragment11 f11 && f11.Reference.Value is Fragment10 f10)
+                    return (AvailableAnimations(wld, modelName, f10, archive.Donors, AnimationPlan.Standing.Candidates).Count, f10.Meshes.Length);
+            return (0, actor.References.Length);
+        }
 
+        static void GenerateAnimatedMeshes(Wld wld, ITextureStore textures, OESCharacter model, OESSkin skin, Fragment10 f10, IReadOnlyList<Wld> donors, AnimationPlan plan)
+        {
             // Meshes we'll process this call. Starts with `f10.Meshes` (skeleton's
             // primary meshes: base body + base head), then scans the WLD for
             // ORPHAN Fragment36s named `{race}HE##_DMSPRITEDEF` with ## > 00 —
@@ -520,7 +452,7 @@ namespace VisualEQ.ConverterCore
                 // = HE01. Loader maps helmTexture=1 → group 2 → wrong dragon head
                 // (Vyemm gets Dozekar's head and vice versa).
                 var helmetSecondaries = new List<(Fragment36 Mesh, string Name)>();
-                foreach (var (fragName, f36) in wld.GetFragments<Fragment36>())
+                foreach (var fragName in wld.GetNames<Fragment36>())
                 {
                     if (alreadyIn.Contains(fragName)) continue;
                     var stripped = fragName;
@@ -530,53 +462,23 @@ namespace VisualEQ.ConverterCore
                     if (!stripped.StartsWith(assetUpper + "HE")) continue;
                     var suffix = stripped.Substring(assetUpper.Length + 2, 2);
                     if (!int.TryParse(suffix, out var num) || num == 0) continue;
-                    helmetSecondaries.Add((f36, fragName));
+                    helmetSecondaries.Add((wld.GetFragment<Fragment36>(fragName), fragName));
                 }
                 helmetSecondaries.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
                 meshesToProcess.AddRange(helmetSecondaries);
             }
 
-            // Pull LANTERN's alternate animation-source for this model. When
-            // set, we also look for prefixed tracks that end with the
-            // alternate's rootName and substitute the model code in per-bone
-            // lookups. This is how the classic client synthesises anims for
-            // races whose own chr tracks are bind-pose only.
+            // The model whose tracks stand in for the ones this model lacks. This is how the
+            // classic client animates races whose own chr tracks are bind-pose only.
             AnimationSources.TryGetValue(model.Name, out var altModel);
-            string altRootName = null;
-            if (altModel != null && rootName.Contains(model.Name))
-                altRootName = rootName.Replace(model.Name, altModel);
+            var animations = plan.Choose(AvailableAnimations(wld, model.Name, f10, donors, plan.Candidates));
 
-            // Union of Fragment13 tracks from this WLD + any injected donor WLDs
-            // (global_chr.wld for zone chr files). Zone chr WLDs like freporte_chr
-            // declare skeletons for FPM/QCF/QCM but the animation tracks live in
-            // global_chr under the ELM/ELF donor prefix; without walking global_chr
-            // here `altRootName` never matches → prefixes stays ["", ] → bind-only
-            // OES output → T-pose merchants / stiff guards at runtime.
-            IEnumerable<(string Name, Fragment13 Fragment)> AllFragment13s()
-            {
-                foreach (var f in wld.GetFragments<Fragment13>()) yield return f;
-                foreach (var iw in injectionWlds)
-                    foreach (var f in iw.GetFragments<Fragment13>()) yield return f;
-            }
-            foreach (var f13 in AllFragment13s())
-            {
-                if (f13.Name == rootName) continue;
-                string candidate = null;
-                if (f13.Name.EndsWith(rootName))
-                    candidate = f13.Name.Substring(0, f13.Name.Length - rootName.Length);
-                else if (altRootName != null && f13.Name.EndsWith(altRootName))
-                    candidate = f13.Name.Substring(0, f13.Name.Length - altRootName.Length);
-                if (candidate != null && BakedAnimationPrefixes.Contains(candidate))
-                    prefixes.Add(candidate);
-            }
-            prefixes = prefixes.Distinct().ToList();
-
-            // Fall-through Fragment13 lookup: primary WLD first, then injected donors.
+            // The model's own file first, then the donor's.
             Fragment13 FindF13(string trackName)
             {
                 if (wld.GetFragment<Fragment13>(trackName) is Fragment13 own) return own;
-                foreach (var iw in injectionWlds)
-                    if (iw.GetFragment<Fragment13>(trackName) is Fragment13 alt) return alt;
+                foreach (var donor in donors)
+                    if (donor.GetFragment<Fragment13>(trackName) is Fragment13 alt) return alt;
                 return null;
             }
 
@@ -600,10 +502,10 @@ namespace VisualEQ.ConverterCore
                     }
                 }
 
-                return new AniTreePrecursor { Index = index, Frames = piecetrack.Reference.Value.Frames, Children = track.Children.Select(i => BuildAniTreePrecursor(prefix, (uint)i)).ToArray() };
+                return new AniTreePrecursor { Index = index, Frames = piecetrack.Reference.Value.Frames, FrameTime = piecetrack.MaybeSpeed, Children = track.Children.Select(i => BuildAniTreePrecursor(prefix, (uint)i)).ToArray() };
             }
 
-            AniTreeFrame[] BuildFrameTree(AniTreePrecursor pc)
+            AniTreeFrame[] BuildFrameTree(AniTreePrecursor pc, AnimationFrames which)
             {
                 int GetMaxFrames(AniTreePrecursor pct) =>
                     pct.Children.Select(GetMaxFrames).Concat(new[] { pct.Frames.Length }).Max();
@@ -619,15 +521,31 @@ namespace VisualEQ.ConverterCore
                 AniTreeFrame BuildFrame(AniTreePrecursor pct, int frame) =>
                     new AniTreeFrame { Index = pct.Index, Transform = pct.Frames[Math.Min(frame, pct.Frames.Length - 1)], Children = pct.Children.Select(x => BuildFrame(x, frame)).ToArray() };
 
-                return GetMaxFrames(pc).Times(i => BuildFrame(pc, i)).ToArray();
+                var count = GetMaxFrames(pc);
+                switch (which)
+                {
+                    case AnimationFrames.First: return new[] { BuildFrame(pc, 0) };
+                    case AnimationFrames.Last: return new[] { BuildFrame(pc, count - 1) };
+                    default: return count.Times(i => BuildFrame(pc, i)).ToArray();
+                }
             }
 
-            var trees = prefixes.Select(x => (x, BuildFrameTree(BuildAniTreePrecursor(x, 0)))).ToDictionary(t => t.Item1, t => t.Item2);
+            // Seconds per frame, from the first bone that moves.
+            float FrameTime(AniTreePrecursor pc)
+            {
+                IEnumerable<AniTreePrecursor> Bones(AniTreePrecursor bone) =>
+                    new[] { bone }.Concat(bone.Children.SelectMany(Bones));
+                var time = Bones(pc).FirstOrDefault(x => x.Frames.Length > 1 && x.FrameTime > 0)?.FrameTime;
+                return (time ?? 100) / 1000f;
+            }
 
-            var animationBuffers = new Dictionary<string, List<List<List<float>>>>();
+            var precursors = animations.ToDictionary(x => x.Name, x => BuildAniTreePrecursor(x.Name, 0));
+            var trees = animations.ToDictionary(x => x.Name, x => BuildFrameTree(precursors[x.Name], x.Frames));
+
+            var animationBuffers = new Dictionary<string, List<List<float[]>>>();
             foreach (var (name, frames) in trees)
             {
-                var frameBuffers = animationBuffers[name] = meshesToProcess.Count.Times(() => new List<List<float>>()).ToList();
+                var frameBuffers = animationBuffers[name] = meshesToProcess.Count.Times(() => new List<float[]>()).ToList();
                 foreach (var frame in frames)
                 {
                     var matrices = new Dictionary<uint, Matrix4x4>();
@@ -650,7 +568,6 @@ namespace VisualEQ.ConverterCore
 
                     for (var i = 0; i < meshesToProcess.Count; i++)
                     {
-                        var curBuffer = new List<float>();
                         // Some WLDs (notably classic Trilogy global_chr.s3d) have Fragment2D→Fragment36
                         // references that don't resolve. Skip those meshes so one bad reference doesn't
                         // sink the whole model; an empty buffer keeps `frameBuffers[i]` index-aligned
@@ -658,31 +575,43 @@ namespace VisualEQ.ConverterCore
                         var mesh = meshesToProcess[i].Mesh;
                         if (mesh == null)
                         {
-                            frameBuffers[i].Add(curBuffer);
+                            frameBuffers[i].Add(Array.Empty<float>());
                             continue;
                         }
-                        var offset = 0U;
-                        foreach (var (count, index) in mesh.VertBones)
+                        var curBuffer = new float[mesh.Vertices.Length * 8];
+                        // A mesh without bones of its own (EYE) hangs from the bone that lists it.
+                        var vertBones = mesh.VertBones;
+                        if (vertBones.Length == 0)
+                            vertBones = new[] { ((uint)mesh.Vertices.Length, (uint)i) };
+                        var v = 0;
+                        foreach (var (count, index) in vertBones)
                         {
                             // Orphan helmet meshes might reference a bone that isn't in this
                             // Fragment10's track table (they use their own indexing). Skip
                             // gracefully — the mesh's frames will just be its bind pose,
                             // which is what LANTERN's `SetActiveMeshFromGroup` uses too.
                             if (!matrices.TryGetValue(index, out var mat)) mat = Matrix4x4.Identity;
-                            for (var j = 0; j < count; ++j)
+                            for (var j = 0; j < count; ++j, ++v)
                             {
-                                curBuffer.AddRange(Vector3.Transform(mesh.Vertices[offset + j], mat).AsArray());
-                                curBuffer.AddRange(Vector3.Transform(mesh.Normals[offset + j], mat).AsArray());
-                                curBuffer.AddRange(mesh.TexCoords[offset + j].AsArray());
+                                var position = Vector3.Transform(mesh.Vertices[v], mat);
+                                var normal = Vector3.Transform(mesh.Normals[v], mat);
+                                var o = v * 8;
+                                curBuffer[o] = position.X;
+                                curBuffer[o + 1] = position.Y;
+                                curBuffer[o + 2] = position.Z;
+                                curBuffer[o + 3] = normal.X;
+                                curBuffer[o + 4] = normal.Y;
+                                curBuffer[o + 5] = normal.Z;
+                                curBuffer[o + 6] = mesh.TexCoords[v].X;
+                                curBuffer[o + 7] = mesh.TexCoords[v].Y;
                             }
-                            offset += count;
                         }
                         frameBuffers[i].Add(curBuffer);
                     }
                 }
             }
 
-            (List<uint>, Dictionary<string, OESAnimationBuffer>) RewriteBuffers(List<uint> indices, Dictionary<string, List<List<float>>> vertices)
+            (List<uint>, Dictionary<string, OESAnimationBuffer>) RewriteBuffers(List<uint> indices, Dictionary<string, List<float[]>> vertices)
             {
                 var oinds = new List<uint>();
                 var indmap = new Dictionary<uint, uint>();
@@ -694,8 +623,13 @@ namespace VisualEQ.ConverterCore
                 }
                 var indexorder = indmap.OrderBy(x => x.Value).Select(x => x.Key).ToList();
 
-                IReadOnlyList<float> Remap(List<float> verts) =>
-                    indexorder.Select(i => verts.Skip((int)i * 8).Take(8)).SelectMany(x => x).ToList();
+                IReadOnlyList<float> Remap(float[] verts)
+                {
+                    var remapped = new float[indexorder.Count * 8];
+                    for (var i = 0; i < indexorder.Count; ++i)
+                        Array.Copy(verts, (int)indexorder[i] * 8, remapped, i * 8, 8);
+                    return remapped;
+                }
 
                 for (var i = 0; i < oinds.Count; i += 3)
                 {
@@ -748,7 +682,7 @@ namespace VisualEQ.ConverterCore
 
             var meshGroups = new List<uint>();
 
-            var asets = prefixes.Where(x => x != "").Select(x => (x, new OESAnimationSet(x, 0f))).ToDictionary(t => t.Item1, t => t.Item2);
+            var asets = animations.Where(x => x.Name != "").ToDictionary(x => x.Name, x => new OESAnimationSet(x.Name, FrameTime(precursors[x.Name])));
             meshesToProcess.Count.Times(i =>
             {
                 var meshf = meshesToProcess[i].Mesh;
@@ -769,7 +703,7 @@ namespace VisualEQ.ConverterCore
                     // discards palette-index-0 pixels, which is what "transparent
                     // sail" actually means for classic character models.
                     var masked = (tf & (2 | 8 | 16)) != 0;
-                    return new OESMaterial(masked, false, false) { new OESTexture(ConvertTexture(wld.S3D, zip, tfn)) };
+                    return new OESMaterial(masked, false, false) { new OESTexture(textures.Add(wld.S3D, tfn)) };
                 }).ToList();
                 var offset = 0U;
                 meshf.PolyTexs.ForEach(v =>
@@ -781,10 +715,10 @@ namespace VisualEQ.ConverterCore
                         polys,
                         animationBuffers.Select(kv => (kv.Key, kv.Value[i])).ToDictionary(t => t.Key, t => t.Item2)
                     );
-                    var amesh = new OESAnimatedMesh(true, ibuffer, (uint)vbuffers[""].VertexBuffers[0].Count);
+                    var amesh = new OESAnimatedMesh(true, ibuffer, (uint)vbuffers.Values.First().VertexBuffers[0].Count);
                     model.Add(amesh);
                     meshGroups.Add(f36HelmetGroup[i]);
-                    foreach (var prefix in prefixes)
+                    foreach (var prefix in vbuffers.Keys)
                     {
                         if (prefix == "")
                             amesh.Add(vbuffers[""]);
@@ -823,7 +757,7 @@ namespace VisualEQ.ConverterCore
                 }
 
                 var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var (fragName, f30) in wld.GetFragments<Fragment30>())
+                foreach (var fragName in wld.GetNames<Fragment30>())
                 {
                     var matName = fragName;
                     if (matName.EndsWith("_MDF")) matName = matName.Substring(0, matName.Length - 4);
@@ -833,12 +767,13 @@ namespace VisualEQ.ConverterCore
                     if (!baseCharRegions.Contains(charRegion)) continue;
                     if (!added.Add(matName)) continue;
 
+                    var f30 = wld.GetFragment<Fragment30>(fragName);
                     if (f30.Reference.Value?.Reference.Value?.References == null ||
                         f30.Reference.Value.Reference.Value.References.Length == 0) continue;
                     var tfn = f30.Reference.Value.Reference.Value.References[0].Value.Filenames[0];
                     var tf = f30.Flags;
                     var masked = (tf & (2 | 8 | 16)) != 0;
-                    skin.Add(new OESMaterial(masked, false, false) { new OESTexture(ConvertTexture(wld.S3D, zip, tfn)) });
+                    skin.Add(new OESMaterial(masked, false, false) { new OESTexture(textures.Add(wld.S3D, tfn)) });
                 }
             }
         }
@@ -850,7 +785,7 @@ namespace VisualEQ.ConverterCore
         // loader treats it the same as a zero-animation character. All vertices
         // are baked in local space (identity transform) since there's no
         // skeleton to animate.
-        void GenerateStaticMesh(Wld wld, ZipArchive zip, OESCharacter model, OESSkin skin, Fragment36 mesh)
+        static void GenerateStaticMesh(Wld wld, ITextureStore textures, OESCharacter model, OESSkin skin, Fragment36 mesh)
         {
             if (mesh == null || mesh.TextureListReference.Value == null) return;
 
@@ -859,7 +794,7 @@ namespace VisualEQ.ConverterCore
                 var tfn = matref.Value.Reference.Value.Reference.Value.References[0].Value.Filenames[0];
                 var tf = matref.Value.Flags;
                 var transparent = (tf & 7) == 7;
-                return new OESMaterial(transparent, transparent, false) { new OESTexture(ConvertTexture(wld.S3D, zip, tfn)) };
+                return new OESMaterial(transparent, transparent, false) { new OESTexture(textures.Add(wld.S3D, tfn)) };
             }).ToList();
 
             // Flatten every vertex to the interleaved (pos, normal, uv) format the loader
@@ -912,40 +847,26 @@ namespace VisualEQ.ConverterCore
             }
         }
 
-        bool ConvertEqgZone(string name)
+        OESZone BuildEqgZone(string name, ITextureStore textures)
         {
             var ename = $"{name}.eqg";
-            if (!Exists(ename)) return false;
+            if (!Exists(ename)) return null;
 
-            using (var eqg = new S3D(ename, File.OpenRead(Filename(ename))))
-            {
-                Zon zon;
-                var zname = $"{name}.zon";
-                if (eqg.Contains(zname))
-                    zon = new Zon(eqg, eqg.Open(zname));
-                else if (Exists(zname))
-                    zon = new Zon(eqg, File.OpenRead(zname));
-                else
-                    return false;
-
-                var zn = PartialZip(name);
-                if (File.Exists(zn)) File.Delete(zn);
-                using (var zip = ZipFile.Open(zn, ZipArchiveMode.Create))
-                {
-                    return ConvertEqgZoneCore(name, ename, eqg, zon, zip);
-                }
-            }
+            var eqg = new S3D(Filename(ename));
+            var zname = $"{name}.zon";
+            if (eqg.Contains(zname))
+                return BuildEqgZone(name, ename, eqg, new Zon(eqg, eqg.Open(zname)), textures);
+            if (!Exists(zname)) return null;
+            using (var fp = File.OpenRead(Filename(zname)))
+                return BuildEqgZone(name, ename, eqg, new Zon(eqg, fp), textures);
         }
 
-        bool ConvertEqgZoneCore(string name, string ename, S3D eqg, Zon zon, ZipArchive zip)
+        OESZone BuildEqgZone(string name, string ename, S3D eqg, Zon zon, ITextureStore textures)
         {
             var texs = zon.Objects.Select(x => x.Materials.Values.Select(y =>
                 y.Properties.Values.Where(z => z is string w && w.ToLower().EndsWith(".dds")).Select(z =>
                     (string)z)).SelectMany(y => y)).SelectMany(x => x).OrderBy(x => x).Distinct();
-            // Serial texture pass — see the ConvertWldZone rationale: ConvertTexture holds
-            // lock(zip) for the write, so parallelism only helped with the image-decode
-            // step at the cost of peak Image memory.
-            TextureMap = texs.Select(x => ((ename, x), ConvertTexture(eqg, zip, x)))
+            TextureMap = texs.Select(x => ((ename, x), textures.Add(eqg, x)))
                 .ToDictionary(t => t.Item1, t => t.Item2);
 
             var zone = new OESZone(name);
@@ -991,8 +912,7 @@ namespace VisualEQ.ConverterCore
 
             zon.Lights.ForEach(light => zone.Add(new OESLight(light.Position, light.Color, light.Radius, 200)));
 
-            OESFile.Write(zip.CreateEntry("main.oes", CompressionLevel.Optimal).Open(), zone);
-            return true;
+            return zone;
         }
 
         (float[] VertexBuffer, uint[] IndexBuffer) OptimizeBuffers(IReadOnlyList<float> vb, IReadOnlyList<uint> ib)
@@ -1158,7 +1078,7 @@ namespace VisualEQ.ConverterCore
             }
         }
 
-        void CreateMeshAndSkin(Wld wld, ZipArchive zip, OESChunk target, IEnumerable<MeshPiece> pieces)
+        void CreateMeshAndSkin(Wld wld, OESChunk target, IEnumerable<MeshPiece> pieces)
         {
             var mesh = new Mesh();
             pieces.ForEach(mesh.Add);
@@ -1208,71 +1128,8 @@ namespace VisualEQ.ConverterCore
             }
         }
 
-        string ConvertTexture(S3D s3d, ZipArchive zip, string fn)
-        {
-            fn = fn.Substring(0, fn.IndexOf('.') + 4);
-
-            // Some WLDs reference textures the S3D doesn't actually contain — fearplane's
-            // `maywall.bmp` is a known case. Without this guard, `s3d[fn]` throws
-            // KeyNotFoundException, which kills the whole AsParallel().ToDictionary() up in
-            // ConvertWldZone. The enclosing `using(zip)` still runs Dispose, flushing a
-            // partial output zip with no main.oes to disk — silent load failure at runtime.
-            // Emit a bright placeholder instead so the zone is still usable with visible
-            // holes where the texture was.
-            if (!s3d.Contains(fn))
-            {
-                WriteLine($"[Converter] Texture '{fn}' missing from {s3d.Filename} — writing placeholder");
-                return WriteMissingTexturePlaceholder(s3d, zip, fn);
-            }
-
-            byte[] data;
-            lock (s3d) data = s3d[fn];
-
-            var md5 = string.Join("", MD5.Create().ComputeHash(data).Select(x => $"{x:X02}")).Substring(0, 10);
-
-            var ofn = $"{fn.Split('.', 2)[0]}-{md5}.png";
-            Image image;
-            try
-            {
-                image = data[0] == 'B' && data[1] == 'M'
-                    ? Bmp.Load(fn, data).FlipY()
-                    : Dds.Load(fn, data).Images[0];
-            }
-            catch (Exception)
-            {
-                image = new Image(ColorMode.Rgb, (1, 1), new byte[] { 0xff, 0xff, 0 });
-            }
-
-            lock (zip)
-            {
-                var entry = zip.CreateEntry(ofn, CompressionLevel.Optimal).Open();
-                Png.Encode(image, entry);
-                entry.Close();
-            }
-
-            return ofn;
-        }
-
-        // 1x1 yellow placeholder for a texture the S3D didn't have. Same tint ConvertTexture
-        // falls back to when a BMP/DDS payload fails to decode. Named per (S3D, texture) so
-        // parallel writes don't collide and so the two-S3Ds-share-a-missing-name case doesn't
-        // clobber. Note: the zip is in ZipArchiveMode.Create, so `GetEntry` isn't available —
-        // we rely on the caller's `.Distinct()` upstream to guarantee we're invoked at most
-        // once per (S3D, texture) pair.
-        static string WriteMissingTexturePlaceholder(S3D s3d, ZipArchive zip, string fn)
-        {
-            var s3dSlug = System.IO.Path.GetFileNameWithoutExtension(s3d.Filename);
-            var ofn = $"{fn.Split('.', 2)[0]}-{s3dSlug}-MISSING.png";
-            lock (zip)
-            {
-                var image = new Image(ColorMode.Rgb, (1, 1), new byte[] { 0xff, 0xff, 0 });
-                using (var entry = zip.CreateEntry(ofn, CompressionLevel.Optimal).Open())
-                    Png.Encode(image, entry);
-            }
-            return ofn;
-        }
-
-        List<string> FindFiles(string pattern) => Directory.GetFiles(BasePath, pattern).Select(Path.GetFileName).ToList();
+        List<string> FindFiles(string pattern) =>
+            Directory.GetFiles(BasePath, pattern).Select(Path.GetFileName).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
 
         string Filename(string name) => Path.Join(BasePath, name);
         bool Exists(string name) => File.Exists(Filename(name));
