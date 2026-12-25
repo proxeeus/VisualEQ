@@ -21,8 +21,8 @@ namespace VisualEQ.SpawnSystem
 
         public bool IsDirty { get; private set; }
 
-        public Vector3 OriginalPosition { get; }
-        public float OriginalHeading { get; }
+        public Vector3 OriginalPosition { get; private set; }
+        public float OriginalHeading { get; private set; }
         public float CurrentHeading { get; private set; }
 
         // Which of the spawngroup's Entries the sidebar (info panel + NPC editor) and
@@ -74,6 +74,19 @@ namespace VisualEQ.SpawnSystem
             Model.Position = newPos;
             CurrentHeading = heading;
             IsDirty = true;
+        }
+
+        // Where the NPC stands now is in the database. The record has to follow: the next edit
+        // takes the values it doesn't change from there and writes them too.
+        public void MarkSaved()
+        {
+            OriginalPosition = Model.Position;
+            OriginalHeading = CurrentHeading;
+            Record.Spawn.X = Model.Position.Y;   // X and Y are the other way around in the scene
+            Record.Spawn.Y = Model.Position.X;
+            Record.Spawn.Z = Model.Position.Z;
+            Record.Spawn.Heading = CurrentHeading;
+            IsDirty = false;
         }
 
         public void Revert()

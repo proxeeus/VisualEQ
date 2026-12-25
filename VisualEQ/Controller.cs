@@ -1494,6 +1494,19 @@ namespace VisualEQ
             if (PendingBuffer != null && !string.IsNullOrEmpty(PendingBuffer.Zone))
                 EditSystem.EditBufferManager.DeleteForZone(PendingBuffer.Zone);
 
+            // Before new rows get their real ids below, because the buffer has the temp ones.
+            if (PendingBuffer != null)
+            {
+                foreach (var sp in SpawnManager.SpawnPoints)
+                    if (PendingBuffer.Spawns.ContainsKey(sp.Record.Spawn.Id) ||
+                        PendingBuffer.SpawnInserts.ContainsKey(sp.Record.Spawn.Id))
+                        sp.MarkSaved();
+                foreach (var zp in ZonePointManager.AllPoints())
+                    if (PendingBuffer.ZonePoints.ContainsKey(zp.Row.Id) ||
+                        PendingBuffer.ZonePointInserts.ContainsKey(zp.Row.Id))
+                        zp.MarkSaved();
+            }
+
             if (result != null)
             {
                 if (result.InsertedIdMap != null)
