@@ -249,7 +249,7 @@ namespace VisualEQ.Views
                 Wrapped($"Waypoints with a pause: {stops}." + (_plan.PausesDropped > 0
                     ? $" {_plan.PausesDropped} place(s) lose a pause that the NPC mostly skipped." : ""));
             if (_plan.Blocked.Count > 0)
-                Wrapped($"{_plan.Blocked.Count} stretch(es), in red, may run through a wall. The server leads the NPC around it, " +
+                Wrapped($"{_plan.Blocked.Count} stretch(es), in orange, have a wall in the straight line. The server leads the NPC around it, " +
                         "maybe along another way than before.", Kinds[1].Color);
             Wrapped("Green: new route. Blue: pauses. Faint yellow: old route.");
         }
@@ -291,6 +291,9 @@ namespace VisualEQ.Views
             else if (g.Status == GridStatus.Thinnable)
                 Wrapped($"{g.Saved} of {g.Waypoints} waypoints are on a straight line between their neighbours " +
                         $"(within {GridHealthAnalyzer.ThinTolerance:F1} units).");
+
+            if (_controller.SelectedGridId == g.Id && _controller.PathNote != null)
+                Wrapped(_controller.PathNote, _controller.PathNoteIsBad ? Kinds[0].Color : (Vector4?)null);
 
             if (g.Status == GridStatus.Recording || g.Status == GridStatus.Thinnable) RenderCleaning(g);
         }

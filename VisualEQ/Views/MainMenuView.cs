@@ -179,7 +179,7 @@ namespace VisualEQ.Views
                 _status   = _statusOk ? $"EQ path saved: {Zones.Count} zones." : "No EverQuest zones in that folder.";
             }
 
-            ImGui.Text("Server quests folder (Grid Health looks up quest grids here):");
+            ImGui.Text("Server quests folder (for quest grids; NPC paths use the maps folder next to it):");
             ImGui.InputText($"###{Id}qp", _questsPath, (uint)_questsPath.Length, InputTextFlags.Default, null);
             if (ImGui.Button($"Save Quests Path###{Id}qs", new Vector2(160, 28)))
             {

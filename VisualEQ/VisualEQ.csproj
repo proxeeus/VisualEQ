@@ -12,6 +12,10 @@
     <ProjectReference Include="..\ConverterCore\ConverterCore.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Reads the server's navigation meshes and finds the way on them (ServerMaps/NavMesh.cs). -->
+    <PackageReference Include="DotRecast.Detour" Version="2026.1.3" />
+  </ItemGroup>
+  <ItemGroup>
     <None Update="flame.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="CopyNativeLibs" AfterTargets="Build">

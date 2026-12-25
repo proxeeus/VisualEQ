@@ -91,6 +91,10 @@ namespace VisualEQ.GridHealth
         public static string TypeName(int? type) =>
             type == null ? "none" : type >= 0 && type < TypeNames.Length ? TypeNames[type.Value] : "unknown";
 
+        // The others pick their next waypoint at random.
+        public static bool WalksInOrder(int type) =>
+            type == Circular || type == Patrol || type == OneWayRepop || type == OneWayDepop;
+
         // npcNames resolves the ids of NPCs that scripts spawn onto a grid. `clear` tells whether the
         // straight line between two places is free of walls; without it, waypoints that lead around a
         // wall can be counted as superfluous.
@@ -161,7 +165,7 @@ namespace VisualEQ.GridHealth
             if (points.Count < 3) return;
             // Without a row the type is unknown; nearly all recordings are patrols.
             var t = type ?? Patrol;
-            if (t != Circular && t != Patrol && t != OneWayRepop && t != OneWayDepop) return;
+            if (!WalksInOrder(t)) return;
 
             r.After = GridRoute.Thin(points, keep, ThinTolerance).Count;
 
