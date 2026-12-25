@@ -17,6 +17,7 @@ namespace VisualEQ.GridHealth
         public List<int> Waypoints = new List<int>();   // the e.wp / $wp values it compares with
         public List<(int Grid, int Line)> Starts = new List<(int, int)>();
         public List<(string Npc, int Grid, int Line)> Spawns = new List<(string, int, int)>();
+        public HashSet<int> Grids = new HashSet<int>();     // every grid it starts, spawns an NPC on or compares with
         public HashSet<int> EncounterNpcs = new HashSet<int>();  // waypoint events registered per NPC id
 
         // Changing the waypoints of an NPC that runs this script could break the script.
@@ -46,6 +47,7 @@ namespace VisualEQ.GridHealth
             @"(?:quest::start|\beq\.start|\bAssignWaypoints|\bSetGrid)\s*\(\s*(\d+)\s*\)", Opt);
         static readonly Regex Spawn = new Regex(
             @"\b(?:spawn2|unique_spawn)\s*\(\s*([^,()]+?)\s*,\s*(\d+)\s*,", Opt);
+        static readonly Regex OnGrid = new Regex(@"\bGetGrid\(\)\s*(?:==|~=|!=)\s*(\d+)", Opt);
         static readonly Regex Registered = new Regex(@"Event\.waypoint_\w+\s*,\s*(\d+)", Opt);
 
         readonly Dictionary<string, List<QuestScript>> _byPath =
@@ -155,6 +157,8 @@ namespace VisualEQ.GridHealth
             foreach (Match m in Spawn.Matches(text))
                 if (int.Parse(m.Groups[2].Value) is var grid && grid > 0)
                     script.Spawns.Add((m.Groups[1].Value, grid, lineAt[m.Index]));
+            script.Grids.UnionWith(script.Starts.Select(s => s.Grid).Concat(script.Spawns.Select(s => s.Grid))
+                .Concat(OnGrid.Matches(text).Select(m => int.Parse(m.Groups[1].Value))));
             foreach (Match m in Registered.Matches(text))
                 script.EncounterNpcs.Add(int.Parse(m.Groups[1].Value));
             return script;

@@ -87,7 +87,7 @@ namespace VisualEQ.SpawnSystem
             if (id == 0) return "(none)";
             var lookup = GetNameLookup(table);
             if (lookup != null && lookup.TryGetValue(id, out var name))
-                return $"{id} — {name}";
+                return $"{id} - {name}";
             return id.ToString();
         }
 

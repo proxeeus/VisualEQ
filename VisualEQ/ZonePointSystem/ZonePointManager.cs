@@ -36,8 +36,12 @@ namespace VisualEQ.ZonePointSystem
         int _nextTempId = -1;
         public int NextTempId() => _nextTempId--;
 
+        // For new rows of an earlier session, so that the next one doesn't get the same id.
+        public void ReserveTempId(int id) => _nextTempId = System.Math.Min(_nextTempId, id - 1);
+
         public void LoadFromRows(IEnumerable<TrilogyZonePoint> rows)
         {
+            _removed.Clear();
             ZonePoints.Clear();
             Selected = null;
             foreach (var row in rows.OrderBy(r => r.Id))
@@ -101,8 +105,20 @@ namespace VisualEQ.ZonePointSystem
             var idx = ZonePoints.FindIndex(z => z.Row.Id == id);
             if (idx < 0) return;
             var wasSelected = ReferenceEquals(ZonePoints[idx], Selected);
+            if (id > 0) _removed[id] = ZonePoints[idx];
             ZonePoints.RemoveAt(idx);
             if (wasSelected) ClearSelection();
+        }
+
+        // Lines of the database that were removed here and not saved yet.
+        readonly Dictionary<int, ZonePoint> _removed = new Dictionary<int, ZonePoint>();
+
+        public void BringBack(int id)
+        {
+            if (!_removed.TryGetValue(id, out var zp)) return;
+            _removed.Remove(id);
+            zp.Revert();
+            Add(zp);
         }
 
         public void Select(int id)

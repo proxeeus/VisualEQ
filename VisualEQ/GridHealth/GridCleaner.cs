@@ -46,6 +46,8 @@ namespace VisualEQ.GridHealth
 
         public static GridCleaning Plan(GridReport report, List<GridEntry> waypoints, Func<Vector3, Vector3, bool> clear)
         {
+            if (report.Boat || report.Status != GridStatus.Recording && report.Status != GridStatus.Thinnable)
+                throw new InvalidOperationException($"The waypoints of grid {report.Id} have to stay.");
             var before = waypoints.OrderBy(w => w.Number).ToList();
             var points = before.Select(At).ToList();
             var type = report.Type ?? GridHealthAnalyzer.Patrol;

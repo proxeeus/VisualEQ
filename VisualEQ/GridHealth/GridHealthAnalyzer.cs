@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using VisualEQ.ServerMaps;
 
 namespace VisualEQ.GridHealth
 {
@@ -24,6 +25,7 @@ namespace VisualEQ.GridHealth
 
     public struct GridPoint
     {
+        public int Number;
         public Vector3 Position;
         public bool Keep;       // pauses or is a centerpoint
     }
@@ -37,6 +39,14 @@ namespace VisualEQ.GridHealth
         public List<GridPoint> Points = new List<GridPoint>();
         public List<int> SpawnIds = new List<int>();
         public List<GridNpc> Npcs = new List<GridNpc>();
+    }
+
+    // Two waypoints in a row between which the server finds no way, so the NPC goes straight.
+    public sealed class LostStretch
+    {
+        public int From, To;              // waypoint numbers
+        public NoWay Why;
+        public float Rise;                // how much higher To is
     }
 
     public sealed class GridReport
@@ -53,7 +63,16 @@ namespace VisualEQ.GridHealth
         public List<string> NpcNames;
         public List<string> Notes = new List<string>();     // why it's broken or locked, who else uses it
 
+        public bool Boat;                 // a boat's route: always locked
+        public bool QuestUse;             // a script starts, uses or depends on it; more than what locks it
+        public List<LostStretch> Lost = new List<LostStretch>();        // in walking order
+        public GridCleaning Fix;          // the route without (some of) those, if there is a good one
+
         public int Saved => Waypoints - After;
+        public bool NeedsFixing => Status == GridStatus.Broken || Status == GridStatus.Recording ||
+                                   Status == GridStatus.Thinnable || Fix != null;
+        // Nobody walks an unused grid, so there it doesn't matter.
+        public bool LosesNpcs => Lost.Count > 0 && Status != GridStatus.Unused;
     }
 
     public sealed class GridHealthReport
@@ -85,8 +104,9 @@ namespace VisualEQ.GridHealth
         public const int Circular = 0, Patrol = 3;
         const int OneWayRepop = 4, OneWayDepop = 6;
 
-        // Boats the server itself turns and keeps in place at their stops (NPC::AI_DoMovement).
-        static readonly HashSet<int> ServerBoats = new HashSet<int> { 96301, 68150, 68319, 68320, 68321 };
+        // Races that are boats, in the server's races.h. Their grids are never changed: scripts, the
+        // server's own stops, the zone lines at sea and the passengers all depend on the exact route.
+        public static readonly int[] BoatRaces = { 72, 73, 114, 141, 404, 502, 533, 544, 545, 546, 550, 551, 552, 693 };
 
         public static string TypeName(int? type) =>
             type == null ? "none" : type >= 0 && type < TypeNames.Length ? TypeNames[type.Value] : "unknown";
@@ -95,11 +115,22 @@ namespace VisualEQ.GridHealth
         public static bool WalksInOrder(int type) =>
             type == Circular || type == Patrol || type == OneWayRepop || type == OneWayDepop;
 
+        // The waypoints an NPC goes between, as indexes in walking order. Empty for the random types.
+        public static IEnumerable<(int From, int To)> Links(int? type, int count)
+        {
+            if (type == null || !WalksInOrder(type.Value)) yield break;
+            for (var i = 0; i + 1 < count; i++) yield return (i, i + 1);
+            if (type == Circular && count > 2) yield return (count - 1, 0);
+        }
+
+        // `boats` are the names of all NPCs of a boat race, by id.
         // npcNames resolves the ids of NPCs that scripts spawn onto a grid. `clear` tells whether the
         // straight line between two places is free of walls; without it, waypoints that lead around a
-        // wall can be counted as superfluous.
+        // wall can be counted as superfluous. `check` tells whether the server finds a way between two
+        // waypoints; it is only called from this thread. Without it, no stretch counts as lost.
         public static GridHealthReport Analyze(string zone, List<GridInput> grids, QuestScripts scripts,
-            IReadOnlyDictionary<int, string> npcNames, Func<Vector3, Vector3, bool> clear = null)
+            IReadOnlyDictionary<int, string> npcNames, IReadOnlyDictionary<int, string> boats,
+            Func<Vector3, Vector3, bool> clear = null, Func<Vector3, Vector3, NoWay> check = null)
         {
             var report = new GridHealthReport
             {
@@ -111,13 +142,26 @@ namespace VisualEQ.GridHealth
             foreach (var id in ScriptGrids(scripts).Where(id => !known.ContainsKey(id)).Distinct())
                 known[id] = new GridInput { Id = id };
 
-            report.Grids = known.Values.AsParallel().Select(g => Examine(g, scripts, npcNames, clear))
+            var examined = known.Values.AsParallel().Select(g => Examine(g, scripts, npcNames, boats, clear)).ToList();
+            // Boats don't need a way on land.
+            if (check != null)
+                foreach (var r in examined.Where(r => !r.Boat)) r.Lost = FindLost(known[r.Id], check);
+
+            report.Grids = examined
                 .OrderBy(r => r.Status)
                 .ThenByDescending(r => r.Saved)
+                .ThenByDescending(r => r.LosesNpcs)
                 .ThenBy(r => r.Id)
                 .ToList();
             return report;
         }
+
+        static List<LostStretch> FindLost(GridInput grid, Func<Vector3, Vector3, NoWay> check) =>
+            Links(grid.Type, grid.Points.Count)
+                .Select(l => (A: grid.Points[l.From], B: grid.Points[l.To]))
+                .Select(l => new LostStretch { From = l.A.Number, To = l.B.Number, Why = check(l.A.Position, l.B.Position), Rise = l.B.Position.Z - l.A.Position.Z })
+                .Where(l => l.Why != NoWay.Fine)
+                .ToList();
 
         // NPC ids that scripts spawn onto a grid; the caller looks up their names for Analyze.
         public static List<int> SpawnedNpcIds(QuestScripts scripts) =>
@@ -129,7 +173,7 @@ namespace VisualEQ.GridHealth
             scripts.Zone.SelectMany(s => s.Starts.Select(x => x.Grid).Concat(s.Spawns.Select(x => x.Grid)));
 
         static GridReport Examine(GridInput grid, QuestScripts scripts, IReadOnlyDictionary<int, string> npcNames,
-            Func<Vector3, Vector3, bool> clear)
+            IReadOnlyDictionary<int, string> boats, Func<Vector3, Vector3, bool> clear)
         {
             var points = grid.Points.Select(p => p.Position).ToList();
             var keep = new HashSet<int>(Enumerable.Range(0, points.Count).Where(i => grid.Points[i].Keep));
@@ -143,7 +187,7 @@ namespace VisualEQ.GridHealth
                 NpcNames = grid.Npcs.Select(n => n.Name).Distinct().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
             };
 
-            var locked = FindLocks(grid, scripts, npcNames, r, out var usedByScript);
+            var locked = FindLocks(grid, scripts, npcNames, boats, r, out var usedByScript);
             MeasureRoute(points, keep, grid.Type, r, locked ? null : clear);
 
             if (FindBreakage(grid, usedByScript, r)) r.Status = GridStatus.Broken;
@@ -226,8 +270,16 @@ namespace VisualEQ.GridHealth
             return false;
         }
 
+        // The boat a script belongs to. Scripts are named after the NPC's id or its name.
+        static string BoatOf(QuestScript script, IReadOnlyDictionary<int, string> boats)
+        {
+            var file = System.IO.Path.GetFileNameWithoutExtension(script.Name);
+            if (int.TryParse(file, out var id)) return boats.TryGetValue(id, out var name) ? name : null;
+            return boats.Values.FirstOrDefault(b => string.Equals(b.Replace('`', '-'), file, StringComparison.OrdinalIgnoreCase));
+        }
+
         static bool FindLocks(GridInput grid, QuestScripts scripts, IReadOnlyDictionary<int, string> npcNames,
-            GridReport r, out bool usedByScript)
+            IReadOnlyDictionary<int, string> boats, GridReport r, out bool usedByScript)
         {
             var locks = new List<string>();
             var uses = new List<string>();
@@ -243,15 +295,23 @@ namespace VisualEQ.GridHealth
                 if (s.ControlLine > 0)  uses.Add($"{s.Name}:{s.ControlLine} pauses or moves the NPC");
             }
 
+            void Boat(string name)
+            {
+                r.Boat = true;
+                locks.Add($"{name} is a boat, and boat routes are never changed");
+            }
+
             foreach (var npc in grid.Npcs)
             {
-                if (ServerBoats.Contains(npc.Id)) locks.Add($"{npc.Name} is a boat with stops handled by the server");
+                if (boats.ContainsKey(npc.Id)) Boat(npc.Name);
                 foreach (var s in scripts.ForNpc(npc.Id, npc.Name)) Check(s);
             }
 
             usedByScript = false;
             foreach (var s in scripts.Zone)
             {
+                // A boat's own script: every grid it mentions is one of its routes.
+                if (s.Grids.Contains(grid.Id) && BoatOf(s, boats) is string owner) Boat(owner);
                 foreach (var start in s.Starts.Where(x => x.Grid == grid.Id))
                 {
                     usedByScript = true;
@@ -261,11 +321,11 @@ namespace VisualEQ.GridHealth
                 foreach (var spawn in s.Spawns.Where(x => x.Grid == grid.Id))
                 {
                     usedByScript = true;
+                    if (int.TryParse(spawn.Npc, out var boat) && boats.TryGetValue(boat, out var boatName)) Boat(boatName);
                     if (int.TryParse(spawn.Npc, out var id) && npcNames.TryGetValue(id, out var name))
                     {
                         uses.Add($"{s.Name}:{spawn.Line} spawns {name} on this grid");
                         if (!r.NpcNames.Contains(name)) r.NpcNames.Add(name);
-                        if (ServerBoats.Contains(id)) locks.Add($"{name} is a boat with stops handled by the server");
                         foreach (var own in scripts.ForNpc(id, name)) Check(own);
                     }
                     else
@@ -273,6 +333,7 @@ namespace VisualEQ.GridHealth
                 }
             }
 
+            r.QuestUse = locks.Count + uses.Count > 0;
             r.Notes.AddRange(locks.Distinct());
             r.Notes.AddRange(uses.Distinct());
             return locks.Count > 0;

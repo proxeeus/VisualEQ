@@ -162,8 +162,22 @@ namespace VisualEQ.Views
             ImGui.EndChild();
         }
 
+        private int _scrollToSettings;
+
         void RenderSettingsSection()
         {
+            if (_controller.OpenSettingsInMenu)
+            {
+                ImGui.SetNextTreeNodeOpen(true);
+                _scrollToSettings = 5;
+            }
+            _controller.OpenSettingsInMenu = false;
+            // Some frames in a row: the window can't scroll further than what it held a frame ago.
+            if (_scrollToSettings > 0)
+            {
+                _scrollToSettings--;
+                ImGui.SetScrollHere(0f);
+            }
             if (!ImGui.CollapsingHeader($"Settings###{Id}s", Zones.Count == 0 ? TreeNodeFlags.DefaultOpen : 0))
                 return;
 
@@ -219,7 +233,7 @@ namespace VisualEQ.Views
             _loadingZone = zoneName;
             _loadPhase = LoadPhase.PaintMessage;
             _loadProgress = 0f;
-            _loadLabel = "Preparing…";
+            _loadLabel = "Preparing...";
             _recoveryChecked = false;
             _recoveryModalActive = false;
             _recoveryBuffer = null;
@@ -322,21 +336,21 @@ namespace VisualEQ.Views
                 {
                     case LoadPhase.PaintMessage:
                         _loadPhase = LoadPhase.ClearScene;
-                        _loadLabel = "Clearing previous scene…";
+                        _loadLabel = "Clearing previous scene...";
                         break;
 
                     case LoadPhase.ClearScene:
                         _controller.ClearCurrentZone();
                         _loadProgress = 0.10f;
                         _loadPhase = LoadPhase.LoadGeometry;
-                        _loadLabel = "Loading zone geometry…";
+                        _loadLabel = "Loading zone geometry...";
                         break;
 
                     case LoadPhase.LoadGeometry:
                         _controller.LoadZone(_loadingZone);
                         _loadProgress = 0.55f;
                         _loadPhase = LoadPhase.LoadDefault;
-                        _loadLabel = "Loading fallback character…";
+                        _loadLabel = "Loading fallback character...";
                         break;
 
                     case LoadPhase.LoadDefault:
@@ -348,7 +362,7 @@ namespace VisualEQ.Views
                             VisualEQ.Engine.Globals.Camera.Position = new Vector3(0, 0, 1000);
                         _loadProgress = 0.65f;
                         _loadPhase = LoadPhase.FetchSpawns;
-                        _loadLabel = "Fetching spawns from database…";
+                        _loadLabel = "Fetching spawns from database...";
                         break;
 
                     case LoadPhase.FetchSpawns:
@@ -357,7 +371,7 @@ namespace VisualEQ.Views
                             _loadProgress = 0.68f;
                             _loadPhase = LoadPhase.SpawnLoadChunk;
                             _loadLabel = _controller.SpawnLoadTotal > 0
-                                ? $"Placing spawn 0 of {_controller.SpawnLoadTotal}…"
+                                ? $"Placing spawn 0 of {_controller.SpawnLoadTotal}..."
                                 : "No spawns for this zone.";
                         }
                         else
@@ -375,7 +389,7 @@ namespace VisualEQ.Views
                         {
                             _loadProgress = 0.98f;
                             _loadPhase = LoadPhase.FinishSpawns;
-                            _loadLabel = "Finalizing…";
+                            _loadLabel = "Finalizing...";
                         }
                         else
                         {
@@ -384,7 +398,7 @@ namespace VisualEQ.Views
                                 ? 1f
                                 : (float)_controller.SpawnLoadProcessed / _controller.SpawnLoadTotal;
                             _loadProgress = 0.68f + pct * 0.30f;
-                            _loadLabel = $"Placing spawn {_controller.SpawnLoadProcessed} of {_controller.SpawnLoadTotal}…";
+                            _loadLabel = $"Placing spawn {_controller.SpawnLoadProcessed} of {_controller.SpawnLoadTotal}...";
                         }
                         break;
 
@@ -392,7 +406,7 @@ namespace VisualEQ.Views
                         _controller.FinishSpawnLoad();
                         _loadProgress = 0.99f;
                         _loadPhase = LoadPhase.CheckRecovery;
-                        _loadLabel = "Checking for unsaved changes…";
+                        _loadLabel = "Checking for unsaved changes...";
                         break;
 
                     case LoadPhase.CheckRecovery:

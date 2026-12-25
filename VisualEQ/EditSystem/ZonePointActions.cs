@@ -80,6 +80,59 @@ namespace VisualEQ.EditSystem
         }
     }
 
+    // Puts boxes in the place of a wall that can't work (WallSide), in one undo step. The ends
+    // of the wall stay in the row, so that switching the shape back shows them again.
+    public sealed class ZonePointWallToBoxAction : IEditAction
+    {
+        readonly TrilogyZonePoint _wall, _box;
+        readonly System.Collections.Generic.List<ZonePointInsertAction> _more;
+
+        public int ZonePointId { get; }
+        public DateTime Timestamp { get; } = DateTime.UtcNow;
+        public string Description => $"Turned the wall to {_wall.TargetZone} into a box";
+        public string TargetKey   => $"zonepoint:{ZonePointId}";
+
+        // The first box takes over the row of the wall, the others become new rows.
+        public ZonePointWallToBoxAction(ZonePoint wall, System.Collections.Generic.IReadOnlyList<TrilogyZonePoint> boxes)
+        {
+            ZonePointId = wall.Row.Id;
+            _wall = Shape(wall.Row);
+            _box = Shape(boxes[0]);
+            _more = boxes.Skip(1).Select(b => new ZonePointInsertAction(b)).ToList();
+        }
+
+        static TrilogyZonePoint Shape(TrilogyZonePoint r) => new TrilogyZonePoint
+        {
+            TargetZone = r.TargetZone, X = r.X, Y = r.Y, Z = r.Z, Zrange = r.Zrange, MaxZDiff = r.MaxZDiff,
+            UseNewZoning = r.UseNewZoning, KeepX = r.KeepX, KeepY = r.KeepY, KeepZ = r.KeepZ,
+        };
+
+        public void Apply(Controller controller)
+        {
+            Set(controller, _box);
+            foreach (var box in _more) box.Apply(controller);
+        }
+
+        public void Revert(Controller controller)
+        {
+            foreach (var box in _more) box.Revert(controller);
+            Set(controller, _wall);
+        }
+
+        void Set(Controller controller, TrilogyZonePoint shape)
+        {
+            var zp = ZonePointActionHelpers.Find(controller, ZonePointId);
+            if (zp == null) return;
+            zp.MarkMoved(new Vector3(shape.Y, shape.X, shape.Z));   // scene coordinates
+            zp.MarkResized(shape.Zrange, shape.MaxZDiff);
+            zp.SetUseNewZoning(shape.UseNewZoning);
+            zp.SetKeepX(shape.KeepX);
+            zp.SetKeepY(shape.KeepY);
+            zp.SetKeepZ(shape.KeepZ);
+            ZonePointActionHelpers.SyncBufferForCurrentState(controller, zp);
+        }
+    }
+
     // Center-drag on an INCOMING zone_point → moves the landing coord (target_x/y/z) via
     // one atomic undo entry. Regular ZonePointMoveAction mutates x/y/z; this one mutates
     // target_x/y/z. Buffer sync + revert-to-baseline are handled by the shared helpers.
@@ -204,7 +257,7 @@ namespace VisualEQ.EditSystem
         public TrilogyZonePoint InitialRow { get; }
         public DateTime Timestamp { get; }
 
-        public string Description => $"Created zone_point (→ {InitialRow.TargetZone ?? "?"})";
+        public string Description => $"Created zone_point (to {InitialRow.TargetZone ?? "?"})";
         public string TargetKey   => $"zonepoint:{TempId}";
 
         public ZonePointInsertAction(TrilogyZonePoint initialRow)
@@ -243,6 +296,30 @@ namespace VisualEQ.EditSystem
                 controller.MarkBufferDirty();
             }
         }
+
+        // The row of an unsaved new line from an earlier session.
+        public static TrilogyZonePoint RowOf(ZonePointInsert src) => new TrilogyZonePoint
+        {
+            Id           = src.TempId,
+            Zone         = src.Zone,
+            X            = src.X,
+            Y            = src.Y,
+            Z            = src.Z,
+            Heading      = src.Heading,
+            TargetZone   = src.TargetZone,
+            TargetX      = src.TargetX,
+            TargetY      = src.TargetY,
+            TargetZ      = src.TargetZ,
+            Zrange       = src.Zrange,
+            MaxZDiff     = src.MaxZDiff,
+            UseNewZoning = src.UseNewZoning,
+            MinVert      = src.MinVert,
+            MaxVert      = src.MaxVert,
+            CenterPoint  = src.CenterPoint,
+            KeepX        = src.KeepX,
+            KeepY        = src.KeepY,
+            KeepZ        = src.KeepZ,
+        };
 
         static TrilogyZonePoint CloneRow(TrilogyZonePoint src) => new TrilogyZonePoint
         {
@@ -305,7 +382,7 @@ namespace VisualEQ.EditSystem
         public string DisplayName { get; }
         public DateTime Timestamp { get; }
 
-        public string Description => $"Deleted zone_point #{ZonePointId} (→ {DisplayName})";
+        public string Description => $"Deleted zone_point #{ZonePointId} (to {DisplayName})";
         public string TargetKey   => $"zonepoint:{ZonePointId}";
 
         public ZonePointDeleteAction(ZonePoint zp)

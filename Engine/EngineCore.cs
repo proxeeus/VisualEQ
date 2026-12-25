@@ -45,11 +45,10 @@ namespace VisualEQ.Engine
 
         public double FPS => FrameTimes.Count == 0 ? 0 : 1 / (FrameTimes.Sum() / FrameTimes.Count);
 
-        // Read-only accessors for the F1 HelpView diagnostics footer. Kept as
-        // properties (not raw fields) so future changes to storage don't ripple.
-        public bool DeferredLightingOn => DeferredEnabled;
-        public bool BackfaceCullingOn => _cullEnabled;
-        public bool FoliageHidden => _hideFoliage;
+        // For the View menu; the keys L, F9 and F8 change the same things.
+        public bool DeferredLightingOn { get => DeferredEnabled; set => DeferredEnabled = value; }
+        public bool BackfaceCullingOn { get => _cullEnabled; set => _cullEnabled = value; }
+        public bool FoliageHidden { get => _hideFoliage; set => _hideFoliage = value; }
 
         Matrix4x4 ProjectionView;
 
@@ -180,10 +179,15 @@ namespace VisualEQ.Engine
 
         // Path grid overlay for the selected spawn. Same lifecycle as _spawnMarkers.
         PathGridRenderer _pathGrids;
-        System.Collections.Generic.IReadOnlyList<(System.Numerics.Vector3 A, System.Numerics.Vector3 B, System.Numerics.Vector4 Color)> _pendingPathGridLines;
+        System.Collections.Generic.IReadOnlyList<(System.Numerics.Vector3 A, System.Numerics.Vector3 B, System.Numerics.Vector4 Color)> _pendingPathGridLines, _pendingPathGridOnTop;
 
-        public void SetPathGridLines(System.Collections.Generic.IReadOnlyList<(System.Numerics.Vector3, System.Numerics.Vector3, System.Numerics.Vector4)> lines) =>
+        // `onTop` shows through walls and floors.
+        public void SetPathGridLines(System.Collections.Generic.IReadOnlyList<(System.Numerics.Vector3, System.Numerics.Vector3, System.Numerics.Vector4)> lines,
+            System.Collections.Generic.IReadOnlyList<(System.Numerics.Vector3, System.Numerics.Vector3, System.Numerics.Vector4)> onTop = null)
+        {
             _pendingPathGridLines = lines;
+            _pendingPathGridOnTop = onTop;
+        }
 
         // trilogy_zone_points volume overlay. Same lazy-instantiation + pending-buffer
         // pattern as SpawnMarkers/PathGridRenderer. Two buffers (lines + triangles) share
@@ -910,7 +914,7 @@ namespace VisualEQ.Engine
                 case Key.Delete:
                     // Marks the currently-selected spawn as pending-delete. Gated on edit
                     // mode inside Controller so the hotkey doesn't fire in read-only
-                    // sessions. Ctrl+Z / sidebar Revert un-delete; Commit finalizes.
+                    // sessions. Ctrl+Z brings it back until it is saved.
                     Controller?.DeleteSelectedSpawn();
                     break;
                 default:
@@ -1107,10 +1111,10 @@ namespace VisualEQ.Engine
             if (_pathGrids == null) _pathGrids = new PathGridRenderer();
             if (_pendingPathGridLines != null)
             {
-                _pathGrids.SetLines(_pendingPathGridLines);
+                _pathGrids.SetLines(_pendingPathGridLines, _pendingPathGridOnTop);
                 _pendingPathGridLines = null;
             }
-            _pathGrids.Draw(ProjectionView);
+            _pathGrids.Draw(ProjectionView, new System.Numerics.Vector2(FramebufferWidth, FramebufferHeight));
 
             // Zone-point trigger volumes.
             if (_zonePoints == null) _zonePoints = new ZonePointRenderer();

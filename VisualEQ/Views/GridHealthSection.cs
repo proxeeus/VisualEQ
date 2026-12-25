@@ -8,180 +8,437 @@ using ImGuiNET;
 using VisualEQ.Database.Repositories;
 using VisualEQ.EditSystem;
 using VisualEQ.GridHealth;
+using VisualEQ.ServerMaps;
 using VisualEQ.SpawnSystem;
 using static VisualEQ.Engine.Globals;
 
 namespace VisualEQ.Views
 {
-    // "Grid Health" sidebar section: every path grid of the zone, worst first, with what is wrong
-    // with it and which quest scripts depend on it. For a picked grid it also shows the cleaned
-    // route, which the user can stage; nothing reaches the database before the usual commit.
+    // The NPC routes of the zone: the list in the Routes tab, with those that need fixing first, and what
+    // the right side says about the picked one, with one button to fix it. The new route is drawn over the
+    // old one first, and nothing reaches the database before the user saves. Keep it that simple: one plain
+    // sentence per route, everything technical behind "Details".
     //
-    // The analysis runs on a background thread over a copy of the grids, only while the section is
-    // open, and again when a grid, a spawn's grid or the zone changes.
+    // The analysis runs on a background thread over a copy of the grids, only while a route or the list is
+    // on screen, and again when a grid, a spawn's grid or the zone changes.
     internal sealed class GridHealthSection
     {
         const float RecheckSeconds = 0.5f;
 
-        static readonly (GridStatus Status, string One, string Label, Vector4 Color)[] Kinds =
-        {
-            (GridStatus.Broken,    "broken",    "Broken - the NPCs never walk",          new Vector4(1f, 0.35f, 0.3f, 1f)),
-            (GridStatus.Recording, "recording", "Recordings - same route over and over", new Vector4(1f, 0.65f, 0.2f, 1f)),
-            (GridStatus.Thinnable, "thinnable", "Thinnable - waypoints on straight lines", new Vector4(1f, 0.95f, 0.4f, 1f)),
-            (GridStatus.Locked,    "locked",    "Locked - quests depend on them",        new Vector4(0.5f, 0.75f, 1f, 1f)),
-            (GridStatus.Clean,     "clean",     "Clean",                                 new Vector4(0.5f, 1f, 0.5f, 1f)),
-            (GridStatus.Unused,    "unused",    "Unused - no spawn, no script",          new Vector4(0.65f, 0.65f, 0.65f, 1f)),
-        };
-        static readonly string[] FilterLabels = new[] { "All grids" }.Concat(Kinds.Select(k => k.Label)).ToArray();
+        static readonly Vector4 Red = Look.Red;
+        static readonly Vector4 Orange = Look.Orange;
+        static readonly Vector4 Green = Look.Green;
+        static readonly Vector4 Gray = Look.Dim;
+        static readonly Vector4 Yellow = new Vector4(1f, 0.95f, 0.4f, 1f);
+        static readonly Vector4 Blue = new Vector4(0.5f, 0.75f, 1f, 1f);
+
+        const int ToFix = 0, Locked = 1, All = 2;
+        static readonly string[] FilterLabels = { "Needs fixing", "Locked (quests and boats)", "All routes" };
 
         readonly Controller _controller;
         readonly Action<SpawnPoint> _flyToSpawn;
+        readonly Action<bool> _picked;      // true for another route, false for something about the same one
         readonly string _id;
 
         Task<GridHealthReport> _running;
         GridHealthReport _report;
         string _error;
-        int _filter;
+        int _filter = ToFix;
+        readonly byte[] _search = new byte[64];
         int? _selected;
-        int _fingerprint;           // of the state the last analysis started from
+        int _place;                // of the selected route in the list of those to fix, kept when it's fixed
+        int _fingerprint;          // of the state the last analysis started from
         float _nextCheck;
+
+        // Answers from the server's maps, kept from one analysis to the next: moving a waypoint
+        // changes only the two stretches next to it. Only the running analysis touches the caches.
+        WayFinder _finder;
+        (NpcPaths Paths, object Collider) _finderFor;
+        Dictionary<(Vector3, Vector3), NoWay> _checked;
+        Dictionary<(Vector3, Vector3), float?> _lengths;
+
+        // The stretch without a way that was picked in the details.
+        (int Grid, int From, int To)? _stretch;
 
         // The cleaned route of the picked grid, made from the report it was picked in.
         Task<GridCleaning> _planning;
         GridCleaning _plan;
         GridReport _planFor;
 
-        // Cleaning the whole zone: planned again whenever the report changes while it's open.
+        // Fixing many at once: planned again whenever the report changes while it's open.
         bool _zoneOpen;
         Task<ZoneCleaning> _zonePlanning;
         ZoneCleaning _zonePlan;
         GridHealthReport _zonePlanFor;
         int _zoneBusy;              // grids left out because they have other pending edits
 
-        public GridHealthSection(Controller controller, string id, Action<SpawnPoint> flyToSpawn)
+        public GridHealthSection(Controller controller, string id, Action<SpawnPoint> flyToSpawn, Action<bool> picked)
         {
             _controller = controller;
             _id = id;
             _flyToSpawn = flyToSpawn;
+            _picked = picked;
         }
 
-        // Body of the section; the sidebar draws the header and calls this only while it's open.
-        public void Render()
+        // The route on the right side.
+        public int? Selected
+        {
+            get => _selected;
+            set
+            {
+                if (_selected == value) return;
+                _selected = value;
+                _stretch = null;
+            }
+        }
+
+        GridReport Report(int id) =>
+            _report != null && _report.Zone == _controller.CurrentZoneName ? _report.Grids.FirstOrDefault(g => g.Id == id) : null;
+
+        // Everything in the Routes tab below its buttons.
+        public void RenderList()
         {
             Refresh();
+            if (_error != null) Wrapped($"Couldn't check the routes: {_error}", Red);
+            var ready = _report != null && _report.Zone == _controller.CurrentZoneName;
+            if (ready && !_report.QuestsFound)
+                Wrapped("Can't find the quest scripts, so nothing can be fixed safely. Set the server quests folder under Settings.", Red);
+            var paths = _controller.NpcPaths;
+            if (paths?.Error != null) Wrapped($"Can't check for walls: {paths.Error}.", Red);
 
-            if (_error != null) ImGui.Text($"Analysis failed: {_error}", Kinds[0].Color);
-            if (_report == null || _report.Zone != _controller.CurrentZoneName)
-            {
-                if (_error == null) ImGui.Text("Analyzing...");
-                return;
-            }
-
-            if (!_report.QuestsFound)
-            {
-                Wrapped("Quest scripts not found, so grids that quests depend on can't be recognised. " +
-                        "Set the quests folder in the main menu under Settings.", Kinds[0].Color);
-                ImGui.Separator();
-            }
-
-            var grids = _report.Grids;
-            ImGui.Text($"{grids.Count} grids, {grids.Sum(g => g.Waypoints)} waypoints" + (_running != null ? "  (updating)" : ""));
-            foreach (var kind in Kinds)
-            {
-                var of = grids.Where(g => g.Status == kind.Status).ToList();
-                if (of.Count == 0) continue;
-                var saved = of.Sum(g => g.Saved);
-                ImGui.Text($"  {of.Count} {kind.One}" + (saved > 0
-                        ? $": {of.Sum(g => g.Waypoints)} waypoints, {of.Sum(g => g.After)} needed"
-                        : ""),
-                    kind.Color);
-            }
-
-            if (_zoneOpen) RenderZone();
-            else RenderList(grids);
-
-            var picked = _selected.HasValue ? grids.FirstOrDefault(g => g.Id == _selected.Value) : null;
-            if (picked != null) RenderDetails(picked);
+            if (ready && _zoneOpen) { RenderZone(); return; }
+            if (ready) RenderSummary(_report.Grids);
+            else if (_error == null) ImGui.Text("Checking the NPC routes...");
+            RenderRoutes(ready);
         }
 
-        void RenderList(List<GridReport> grids)
-        {
-            if (grids.Any(g => g.Status == GridStatus.Recording || g.Status == GridStatus.Thinnable) &&
-                ImGui.Button($"Clean the whole zone...###{_id}ghZ", new Vector2(200, 26)))
-            {
-                _zoneOpen = true;
-                _zonePlan = null;
-                _zonePlanFor = null;
-            }
+        // Worst first.
+        static List<GridReport> NeedFixing(List<GridReport> grids) =>
+            grids.Where(g => g.NeedsFixing)
+                .OrderBy(g => g.Status == GridStatus.Broken ? 0 : g.Fix != null ? 1 : g.Status == GridStatus.Recording ? 2 : 3)
+                .ThenBy(g => g.Id).ToList();
 
+        void RenderSummary(List<GridReport> grids)
+        {
+            var todo = NeedFixing(grids);
+            if (todo.Count == 0)
+            {
+                var loading = _finder == null && _controller.NpcPaths?.Error == null;
+                if (loading || _running != null) ImGui.Text("Checking the NPC routes...");
+                else ImGui.Text("Nothing to fix in this zone.", Green);
+            }
+            else
+            {
+                ImGui.Text($"{Count(todo.Count, "route needs", "routes need")} fixing", Orange);
+                var at = todo.FindIndex(g => g.Id == _selected);
+                if (at >= 0) _place = at;
+                if (ImGui.Button($"< Previous###{_id}ghLp", new Vector2(90, 22))) Open(todo[(_place - 1 + todo.Count) % todo.Count].Id);
+                ImGui.SameLine();
+                // A fixed route is gone from the list, and the next one has taken its place.
+                if (ImGui.Button($"Next >###{_id}ghLn", new Vector2(90, 22)))
+                    Open(todo[(at >= 0 ? at + 1 : _selected.HasValue ? _place : 0) % todo.Count].Id);
+                ImGui.SameLine();
+                if (ImGui.Button($"Fix many...###{_id}ghZ", new Vector2(100, 22)))
+                {
+                    _zoneOpen = true;
+                    _zonePlan = null;
+                    _zonePlanFor = null;
+                }
+            }
+            RenderUnsaved();
+        }
+
+        void RenderUnsaved()
+        {
+            var unsaved = _controller.PendingBuffer?.GridRewrites.Count ?? 0;
+            if (unsaved > 0) Wrapped($"{unsaved} fixed, not saved yet. After saving, use #repop in game.", Green);
+        }
+
+        void RenderRoutes(bool ready)
+        {
             ImGui.Combo($"###{_id}ghF", ref _filter, FilterLabels);
             ImGui.SameLine();
             // Changes in VisualEQ are picked up by themselves; edited quest scripts are not.
-            if (ImGui.Button($"Rescan###{_id}ghR", new Vector2(70, 22))) _fingerprint = 0;
+            if (ImGui.Button($"Rescan###{_id}ghR", new Vector2(70, 0))) _fingerprint = 0;
+            Look.Tip("Check again, after a change to the quest scripts");
 
-            ImGui.BeginChild($"###{_id}ghList", new Vector2(0, 210), true, WindowFlags.Default);
-            foreach (var g in grids)
+            NsimGui.CimguiRaw.igPushItemWidth(-32f);
+            ImGui.InputText($"###{_id}ghS", _search, (uint)_search.Length, InputTextFlags.Default, null);
+            NsimGui.CimguiRaw.igPopItemWidth();
+            Look.Tip("Search by NPC or route number");
+            ImGui.SameLine();
+            if (ImGui.Button($"X###{_id}ghSx", new Vector2(24, 0))) Array.Clear(_search, 0, _search.Length);
+            var wanted = System.Text.Encoding.UTF8.GetString(_search).TrimEnd('\0').Trim().Replace('_', ' ');
+
+            ImGui.BeginChild($"###{_id}ghList", new Vector2(0, ImGui.GetContentRegionAvailable().Y), true, WindowFlags.Default);
+            var checkedGrids = ready ? _report.Grids : new List<GridReport>();
+            foreach (var g in _filter == ToFix ? NeedFixing(checkedGrids)
+                : _filter == Locked ? checkedGrids.Where(IsLocked).OrderBy(g => g.Id).ToList()
+                : checkedGrids.OrderBy(g => g.Id).ToList())
             {
-                var kind = Kinds[(int)g.Status];
-                if (_filter > 0 && Kinds[_filter - 1].Status != g.Status) continue;
-                var npcs = g.NpcNames.Count == 0 ? "" : $"  {g.NpcNames[0]}" + (g.NpcNames.Count > 1 ? $" +{g.NpcNames.Count - 1}" : "");
-                var count = g.Saved > 0 ? $"{g.Waypoints} -> {g.After}" : $"{g.Waypoints}";
-                ImGui.PushStyleColor(ColorTarget.Text, kind.Color);
-                var clicked = ImGui.Selectable($"{g.Id}: {kind.One}, {count}{npcs}###{_id}gh{g.Id}", _selected == g.Id);
-                ImGui.PopStyleColor();
-                if (clicked) Pick(g);
+                var (state, color) = State(g);
+                var points = _filter == All ? $", {Count(g.Waypoints, "point", "points")}" : "";
+                RenderRow(g.Id, $"{Who(g)}: {state}{points}", color, $"Route {g.Id}, {Count(g.SpawnIds.Count, "spawn", "spawns")}", wanted);
             }
+            // The check takes a moment, and a route that was just made isn't in it yet.
+            if (_filter == All)
+                foreach (var z in _controller.ZoneGrids.OrderBy(z => z.Grid.Id).ToList())
+                    if (checkedGrids.All(g => g.Id != z.Grid.Id))
+                        RenderRow(z.Grid.Id, Count(z.Waypoints.Count, "point", "points"), Gray, $"Route {z.Grid.Id}, {Count(z.SpawnCount, "spawn", "spawns")}", wanted);
             ImGui.EndChild();
         }
 
+        void RenderRow(int id, string text, Vector4 color, string tip, string wanted)
+        {
+            text = (id < 0 ? "new" : id.ToString()) + "  " + text;
+            if (wanted != "" && text.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) < 0) return;
+            ImGui.PushStyleColor(ColorTarget.Text, color);
+            var clicked = ImGui.Selectable($"{text}###{_id}gh{id}", _selected == id);
+            ImGui.PopStyleColor();
+            Look.Tip(tip);
+            if (clicked) Open(id);
+        }
+
+        static bool IsLocked(GridReport g) => g.Status == GridStatus.Locked || g.QuestUse;
+
+        static (string Text, Vector4 Color) State(GridReport g) =>
+            g.Status == GridStatus.Broken ? ("never moves", Red)
+            : g.Fix != null ? ("goes through walls", Red)
+            : g.Status == GridStatus.Recording ? ("messy route", Orange)
+            : g.Status == GridStatus.Thinnable ? ("too many points", Yellow)
+            : g.Boat ? ("boat, locked", Blue)
+            : IsLocked(g) ? ("quest, locked", Blue)
+            : g.Status == GridStatus.Unused ? ("not used", Gray)
+            : ("fine", Green);
+
+        static string Who(GridReport g) =>
+            g.NpcNames.Count == 0 ? "no NPC"
+            : g.NpcNames[0].TrimStart('#').Replace('_', ' ') + (g.NpcNames.Count > 1 ? $" +{g.NpcNames.Count - 1}" : "");
+
+        static string Count(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";
+
+        // The top of the right side: what is wrong with the picked route in one sentence, and the button.
+        public void RenderPicked()
+        {
+            Refresh();
+            var g = Report(_selected.Value);
+            if (g == null) { ImGui.Text(_error == null ? "Checking this route..." : $"Couldn't check this route: {_error}"); return; }
+            var buffer = _controller.PendingBuffer;
+            var changed = buffer != null && buffer.GridRewrites.ContainsKey(g.Id);
+            var plan = PlanFor(g);
+            ImGui.TextWrapped(Who(g) + (g.Id < 0 ? " (new route)" : $" (route {g.Id})"));
+            if (changed && !g.NeedsFixing) Wrapped("Fixed, not saved yet", Green);
+            else
+            {
+                var (state, color) = State(g);
+                ImGui.Text(state.Substring(0, 1).ToUpperInvariant() + state.Substring(1), color);
+                Wrapped(Explain(g, plan));
+            }
+            ImGui.Spacing();
+            if (changed && !buffer.HasWaypointEdits(g.Id) && ImGui.Button($"Undo this fix###{_id}ghU", new Vector2(200, 26)))
+                UndoFix(buffer.GridRewrites[g.Id]);
+            if (plan != null)
+            {
+                RenderFixButton(g, plan);
+                // The old route has to be on screen to look at one of its stretches.
+                if (_stretch?.Grid != g.Id) _controller.ShowGridPreview(plan);
+            }
+            ImGui.Spacing();
+        }
+
+        GridCleaning PlanFor(GridReport g) => g.Fix ?? CleanRoute(g);
+
+        // Before someone changes a point of it by hand.
+        public void WarnIfLocked(int id)
+        {
+            var g = Report(id);
+            if (g == null || !g.Boat && !IsLocked(g)) return;
+            Wrapped(g.Boat ? "This is the route of a boat. Leave it alone."
+                : "A quest or event uses this route. Moving, adding or removing a point can break it.", Orange);
+        }
+
+        string Explain(GridReport g, GridCleaning plan)
+        {
+            if (g.Boat) return "This is the route of a boat. Leave it alone.";
+            if (g.Status == GridStatus.Broken)
+                return (g.Notes.Count > 0 ? g.Notes[0] : "Its NPCs can't walk it.") + " There is no button for this one.";
+            if (IsLocked(g)) return "A quest or event uses this route. Leave it alone.";
+            if (g.Fix != null)
+            {
+                var left = LeftAfter(g);
+                return $"The NPC goes straight through walls or floors in {Count(g.Lost.Count, "place", "places")}. " +
+                       (left == 0 ? "This fixes it." : $"This fixes {g.Lost.Count - left}. The rest has no easy fix and can stay.");
+            }
+            if (g.Status == GridStatus.Recording || g.Status == GridStatus.Thinnable)
+            {
+                if (!_report.QuestsFound) return "Can't be fixed without the quest scripts.";
+                if (plan == null) return _planning != null ? "Working out the new route..." : "There is nothing to improve here. Leave it.";
+                return g.Status == GridStatus.Recording
+                    ? $"The same walk, recorded again and again: {plan.Before.Count} points where {plan.After.Count} do."
+                    : $"{plan.Before.Count - plan.After.Count} of its {plan.Before.Count} points do nothing.";
+            }
+            if (g.Status == GridStatus.Unused) return "No NPC walks this route.";
+            if (g.LosesNpcs)
+                return $"Leave it. The NPC takes a shortcut through something in {Count(g.Lost.Count, "place", "places")}, " +
+                       "but it doesn't get stuck and there is no easy fix.";
+            return "Nothing wrong here.";
+        }
+
+        // New links always have a way, so what is left are old stretches with both ends kept.
+        static int LeftAfter(GridReport g)
+        {
+            var kept = new HashSet<int>(g.Fix.After.Select(w => w.Number));
+            return g.Lost.Count(l => kept.Contains(l.From) && kept.Contains(l.To));
+        }
+
+        void RenderFixButton(GridReport g, GridCleaning plan)
+        {
+            var buffer = _controller.PendingBuffer;
+            if (!_controller.EditModeEnabled) { Wrapped("Turn on Editing, at the top, to fix it."); return; }
+            if (buffer == null) return;
+            if (buffer.HasWaypointEdits(g.Id)) { Wrapped("You changed this route by hand. Save or undo that first."); return; }
+
+            if (plan.NeedsLook) Wrapped("Compare the green line with the old one first: it may go another way.", Orange);
+            // The report can be a moment behind the grid; never use a route made from older waypoints.
+            if (Look.MainButton($"Fix this###{_id}ghC", new Vector2(200, 30)) && _running == null && Fingerprint() == _fingerprint)
+            {
+                var grid = _controller.ZoneGrids.First(z => z.Grid.Id == g.Id).Grid;
+                _controller.RecordAction(new GridRewriteAction(grid.Id, grid.ZoneId, plan.Before, plan.FromType, plan.After, plan.ToType));
+                _stretch = null;
+            }
+            ImGui.Text("Green: new. Yellow: old. Red: through walls.");
+        }
+
+        void UndoFix(GridRewrite fix) =>
+            _controller.RecordAction(new GridRewriteAction(fix.GridId, fix.ZoneId, fix.Current, fix.CurrentType, fix.Original, fix.OriginalType));
+
+        // The new route of a recorded or thinnable grid; null while it's being worked out, or if there is none.
+        GridCleaning CleanRoute(GridReport g)
+        {
+            if (g.Status != GridStatus.Recording && g.Status != GridStatus.Thinnable || !_report.QuestsFound) return null;
+            if (_planFor != g)
+            {
+                _planFor = g;
+                _plan = null;
+                var waypoints = _controller.ZoneGrids.First(z => z.Grid.Id == g.Id).Waypoints.Select(GridCleaner.Copy).ToList();
+                var walls = new WallCheck(Collider);
+                _planning = Task.Run(() => GridCleaner.Plan(g, waypoints, walls.IsClear));
+            }
+            if (_planning != null && _planning.IsCompleted)
+            {
+                if (_planning.IsFaulted) Console.WriteLine($"[GridHealth] {_planning.Exception.GetBaseException()}");
+                else _plan = _planning.Result;
+                _planning = null;
+            }
+            return _plan != null && _plan.Saves ? _plan : null;
+        }
+
+        // For who wants to know, or to change something by hand.
+        public void RenderDetails()
+        {
+            var g = Report(_selected ?? 0);
+            if (g == null) return;
+            var plan = PlanFor(g);
+            ImGui.Text($"Type: {GridHealthAnalyzer.TypeName(g.Type)}   Spawns: {g.SpawnIds.Count}   Points: {g.Waypoints}");
+            if (g.NpcNames.Count > 1) Wrapped("NPCs: " + string.Join(", ", g.NpcNames.Take(6)) + (g.NpcNames.Count > 6 ? ", ..." : ""));
+            foreach (var note in g.Notes) Wrapped("- " + note);
+
+            if (plan != null && plan == g.Fix)
+            {
+                var kept = new HashSet<int>(plan.After.Select(w => w.Number));
+                Wrapped("Removes " + string.Join(", ", plan.Before.Where(w => !kept.Contains(w.Number)).Select(w => "#" + w.Number)) + ".");
+            }
+            else if (plan != null)
+            {
+                Wrapped($"The new route stays within {plan.Drift:F1} units of the old points.", plan.Strays ? Orange : (Vector4?)null);
+                if (plan.FewLaps) Wrapped("The NPC will visit the places in another order.", Orange);
+                if (plan.Blocked.Count > 0)
+                    Wrapped($"{Count(plan.Blocked.Count, "stretch", "stretches")}, in orange, may lead around a wall another way than before.", Orange);
+                if (plan.PausesDropped > 0) Wrapped($"{Count(plan.PausesDropped, "stop", "stops")} that the NPC mostly skipped will go.");
+                if (plan.ToType != plan.FromType) Wrapped($"Type becomes: {GridHealthAnalyzer.TypeName(plan.ToType)}");
+            }
+
+            if (g.Lost.Count == 0) return;
+            ImGui.Text("Goes straight through something:");
+            ImGui.BeginChild($"###{_id}ghLost", new Vector2(0, Math.Min(g.Lost.Count, 6) * 18 + 16), true, WindowFlags.Default);
+            foreach (var l in g.Lost)
+            {
+                var on = _stretch == (g.Id, l.From, l.To);
+                if (!ImGui.Selectable($"#{l.From} to #{l.To}{Reason(l)}###{_id}ghl{l.From}", on)) continue;
+                _stretch = on ? ((int, int, int)?)null : (g.Id, l.From, l.To);
+                if (on) continue;
+                _controller.GoToNoWay(g.Id, l.From, l.To);
+                _picked(false);
+            }
+            ImGui.EndChild();
+
+            var stretch = g.Lost.FirstOrDefault(l => _stretch == (g.Id, l.From, l.To));
+            if (stretch == null) { if (_stretch?.Grid == g.Id) _stretch = null; return; }
+            _controller.ShowStretch(g.Id, stretch.From, stretch.To);
+            if (ImGui.Button($"Go to #{stretch.From}###{_id}ghLf", new Vector2(90, 22))) GoTo(g.Id, stretch, false);
+            ImGui.SameLine();
+            if (ImGui.Button($"Go to #{stretch.To}###{_id}ghLt", new Vector2(90, 22))) GoTo(g.Id, stretch, true);
+        }
+
+        void GoTo(int gridId, LostStretch l, bool end)
+        {
+            _controller.GoToStretch(gridId, end ? l.To : l.From, end ? l.From : l.To);
+            _picked(false);
+        }
+
+        static string Reason(LostStretch l) =>
+            l.Why == NoWay.StartOff ? $": #{l.From} is off the ground"
+            : l.Why == NoWay.EndOff ? $": #{l.To} is off the ground"
+            : l.Why == NoWay.BothOff ? ": both are off the ground"
+            : Math.Abs(l.Rise) >= 10 ? $": {Math.Abs(l.Rise):F0} units {(l.Rise > 0 ? "up" : "down")}"
+            : "";
+
+        // Fixes everything that is safe to fix without looking at each route.
         void RenderZone()
         {
             PlanZone();
             if (ImGui.Button($"Back to the list###{_id}ghB", new Vector2(200, 22))) { _zoneOpen = false; return; }
+            RenderUnsaved();
 
-            // Unseen cleaning leans on both checks, so it isn't offered without them.
-            if (!_report.QuestsFound) { Wrapped("Can't clean the whole zone without the quest scripts."); return; }
-            if (Collider == null) { Wrapped("Can't clean the whole zone: its geometry isn't loaded, so walls can't be checked."); return; }
-            if (_zonePlan == null) { ImGui.Text(_zonePlanning != null ? "Working out the clean routes..." : "Couldn't work out the clean routes."); return; }
+            // Unseen fixing leans on both checks, so it isn't offered without them.
+            if (!_report.QuestsFound) return;
+            if (Collider == null) { Wrapped("Can't fix many at once: the zone's walls aren't loaded."); return; }
+            if (_zonePlan == null) { ImGui.Text(_zonePlanning != null ? "Working out the new routes..." : "Couldn't work out the new routes."); return; }
 
-            var ready = _zonePlan.Ready;
+            var buffer = _controller.PendingBuffer;
+            var ready = _zonePlan.Ready
+                .Concat(_zonePlanFor.Grids.Where(g => g.Fix != null && (buffer == null || !buffer.HasWaypointEdits(g.Id))).Select(g => g.Fix))
+                .ToList();
             var look = _zonePlan.Look;
-            var fresh = _zonePlanFor == _report && _zonePlanning == null;
-            var green = Kinds[(int)GridStatus.Clean].Color;
-            var orange = Kinds[(int)GridStatus.Recording].Color;
+            var fresh = _zonePlanFor == _report && _zonePlanning == null && _running == null;
             if (ready.Count > 0)
             {
-                ImGui.Text($"{ready.Count} ready: {ready.Sum(p => p.Before.Count)} -> {ready.Sum(p => p.After.Count)} waypoints", green);
-                if (!_controller.EditModeEnabled) Wrapped("Turn on edit mode to stage them.");
-                else if (_controller.PendingBuffer != null &&
-                         ImGui.Button($"Stage these {ready.Count}###{_id}ghS", new Vector2(200, 26)) &&
+                Wrapped($"{Count(ready.Count, "route is", "routes are")} safe to fix in one go. Quests, events and boats are never touched.", Green);
+                if (!_controller.EditModeEnabled) Wrapped("Turn on Editing, at the top, to fix them.");
+                else if (buffer != null && Look.MainButton($"Fix these {ready.Count}###{_id}ghS", new Vector2(200, 30)) &&
                          fresh && Fingerprint() == _fingerprint)
                     StageZone(ready);
             }
-            else if (look.Count == 0) ImGui.Text("Nothing left to clean.", green);
-            if (look.Count > 0) Wrapped($"{look.Count} to look at first: pick one, compare the routes and stage it there.", orange);
-            if (_zoneBusy > 0) Wrapped($"{_zoneBusy} left out: they have other pending edits. Commit or revert those first.");
-            if (_zonePlan.Failed > 0) Wrapped($"{_zonePlan.Failed} couldn't be worked out.", Kinds[0].Color);
+            else if (look.Count == 0) ImGui.Text("Nothing left to fix here.", Green);
+            if (look.Count > 0) Wrapped($"{Count(look.Count, "needs", "need")} a look first: pick one and compare the lines.", Orange);
+            if (_zoneBusy > 0) Wrapped($"{_zoneBusy} left out: you changed them by hand. Save or undo that first.");
+            if (_zonePlan.Failed > 0) Wrapped($"{_zonePlan.Failed} couldn't be worked out.", Red);
             if (ready.Count + look.Count == 0) return;
 
-            ImGui.BeginChild($"###{_id}ghZone", new Vector2(0, 190), true, WindowFlags.Default);
-            foreach (var p in look) RenderZoneRow(p, orange);
-            foreach (var p in ready) RenderZoneRow(p, green);
+            ImGui.BeginChild($"###{_id}ghZone", new Vector2(0, ImGui.GetContentRegionAvailable().Y), true, WindowFlags.Default);
+            foreach (var p in look) RenderZoneRow(p, Orange);
+            foreach (var p in ready) RenderZoneRow(p, Green);
             ImGui.EndChild();
         }
 
         void RenderZoneRow(GridCleaning p, Vector4 color)
         {
-            var why = new List<string>();
-            if (p.Strays) why.Add($"strays {p.Drift:F1}");
-            if (p.FewLaps) why.Add("other order");
-            if (p.NeedsLook && p.Blocked.Count > 0) why.Add($"{p.Blocked.Count} walls?");
-            var text = $"{p.GridId}: {p.Before.Count} -> {p.After.Count}" + (why.Count > 0 ? "  " + string.Join(", ", why) : "");
+            var report = _report.Grids.FirstOrDefault(g => g.Id == p.GridId);
+            if (report == null) return;
             ImGui.PushStyleColor(ColorTarget.Text, color);
-            var clicked = ImGui.Selectable($"{text}###{_id}ghz{p.GridId}", _selected == p.GridId);
+            var clicked = ImGui.Selectable($"{p.GridId}  {Who(report)}: {State(report).Text}###{_id}ghz{p.GridId}", _selected == p.GridId);
             ImGui.PopStyleColor();
-            var report = clicked ? _report.Grids.FirstOrDefault(g => g.Id == p.GridId) : null;
-            if (report != null) Pick(report);
+            if (clicked) Open(report.Id);
         }
 
         void PlanZone()
@@ -213,105 +470,30 @@ namespace VisualEQ.Views
                 new GridRewriteAction(p.GridId, zoneIds[p.GridId], p.Before, p.FromType, p.After, p.ToType))));
         }
 
-        void RenderCleaning(GridReport g)
+        // Picks the route and shows it in the world, at the first place that gets fixed. A grid without a row
+        // can't be selected, so its spawn is, which draws the same path.
+        public void Open(int id)
         {
-            if (_planFor != g)
+            _controller.ClearSelection();
+            var fix = Report(id)?.Fix;
+            if (fix != null)
             {
-                _planFor = g;
-                _plan = null;
-                var waypoints = _controller.ZoneGrids.First(z => z.Grid.Id == g.Id).Waypoints.Select(GridCleaner.Copy).ToList();
-                var walls = new WallCheck(Collider);
-                _planning = Task.Run(() => GridCleaner.Plan(g, waypoints, walls.IsClear));
+                var kept = new HashSet<int>(fix.After.Select(w => w.Number));
+                var first = Report(id).Lost.First(l => !kept.Contains(l.From) || !kept.Contains(l.To));
+                _controller.GoToNoWay(id, first.From, first.To);
             }
-            if (_planning != null && _planning.IsCompleted)
+            else if (_controller.ZoneGrids.Any(z => z.Grid.Id == id))
             {
-                if (_planning.IsFaulted) Console.WriteLine($"[GridHealth] {_planning.Exception.GetBaseException()}");
-                else _plan = _planning.Result;
-                _planning = null;
-            }
-
-            ImGui.Separator();
-            if (_plan == null) { ImGui.Text(_planning != null ? "Working out the clean route..." : "Couldn't work out a clean route."); return; }
-            if (!_plan.Saves) { Wrapped("Nothing left to clean: the other waypoints lead around walls."); return; }
-
-            ImGui.Text($"Cleaned: {_plan.Before.Count} -> {_plan.After.Count} waypoints", Kinds[(int)GridStatus.Clean].Color);
-            _controller.ShowGridPreview(_plan);
-            RenderStageButton(g);
-            if (_plan.ToType != _plan.FromType) Wrapped($"Type becomes: {GridHealthAnalyzer.TypeName(_plan.ToType)}");
-            Wrapped($"It stays within {_plan.Drift:F1} units of every old waypoint." +
-                    (_plan.Strays ? " That is a lot: check it against the old route." : ""),
-                _plan.Strays ? Kinds[1].Color : (Vector4?)null);
-            if (_plan.FewLaps)
-                Wrapped("The old route goes only once or twice through most places, so the NPC will visit them in another order: " +
-                        "compare the two routes.", Kinds[1].Color);
-            var stops = _plan.After.Count(w => w.Pause > 0);
-            if (stops > 0 || _plan.PausesDropped > 0)
-                Wrapped($"Waypoints with a pause: {stops}." + (_plan.PausesDropped > 0
-                    ? $" {_plan.PausesDropped} place(s) lose a pause that the NPC mostly skipped." : ""));
-            if (_plan.Blocked.Count > 0)
-                Wrapped($"{_plan.Blocked.Count} stretch(es), in orange, have a wall in the straight line. The server leads the NPC around it, " +
-                        "maybe along another way than before.", Kinds[1].Color);
-            Wrapped("Green: new route. Blue: pauses. Faint yellow: old route.");
-        }
-
-        void RenderStageButton(GridReport g)
-        {
-            var buffer = _controller.PendingBuffer;
-            if (!_controller.EditModeEnabled) Wrapped("Turn on edit mode to stage it.");
-            else if (buffer == null) return;
-            else if (buffer.HasWaypointEdits(g.Id)) Wrapped("This grid has other pending edits. Commit or revert those first.");
-            // The report can be a moment behind the grid; never stage a route made from older waypoints.
-            else if (ImGui.Button($"Stage cleaned route###{_id}ghC", new Vector2(200, 26)) && Fingerprint() == _fingerprint)
-            {
-                var grid = _controller.ZoneGrids.First(z => z.Grid.Id == g.Id).Grid;
-                _controller.RecordAction(new GridRewriteAction(grid.Id, grid.ZoneId, _plan.Before, _plan.FromType, _plan.After, _plan.ToType));
-            }
-        }
-
-        void RenderDetails(GridReport g)
-        {
-            var kind = Kinds[(int)g.Status];
-            ImGui.Text($"Grid {g.Id}: {kind.One}", kind.Color);
-            ImGui.Text($"Type: {GridHealthAnalyzer.TypeName(g.Type)}   Spawns: {g.SpawnIds.Count}");
-            if (_controller.PendingBuffer != null && _controller.PendingBuffer.GridRewrites.ContainsKey(g.Id))
-                Wrapped("Cleaned, not saved yet: see Pending Changes.", Kinds[(int)GridStatus.Clean].Color);
-            if (g.NpcNames.Count > 0) Wrapped("NPCs: " + string.Join(", ", g.NpcNames.Take(6)) + (g.NpcNames.Count > 6 ? ", ..." : ""));
-
-            foreach (var note in g.Notes) Wrapped("- " + note);
-
-            if (g.Recording)
-            {
-                var r = g.Route;
-                var shape = r.Shape == RouteShape.Line ? "a line, walked there and back"
-                    : r.Shape == RouteShape.Loop ? "a loop"
-                    : r.Shape == RouteShape.Point ? "a single spot"
-                    : $"branching, with {r.Legs.Count} stretches";
-                Wrapped($"Recorded walk: {g.Waypoints} waypoints over {r.Places.Count} places. Route: {shape}.");
-            }
-            else if (g.Status == GridStatus.Thinnable)
-                Wrapped($"{g.Saved} of {g.Waypoints} waypoints are on a straight line between their neighbours " +
-                        $"(within {GridHealthAnalyzer.ThinTolerance:F1} units).");
-
-            if (_controller.SelectedGridId == g.Id && _controller.PathNote != null)
-                Wrapped(_controller.PathNote, _controller.PathNoteIsBad ? Kinds[0].Color : (Vector4?)null);
-
-            if (g.Status == GridStatus.Recording || g.Status == GridStatus.Thinnable) RenderCleaning(g);
-        }
-
-        // Shows the grid in the world. A grid without a row can't be picked in the Grid List, so its
-        // spawn is selected instead, which draws the same path.
-        void Pick(GridReport g)
-        {
-            _selected = g.Id;
-            if (_controller.ZoneGrids.Any(z => z.Grid.Id == g.Id && z.Waypoints.Count > 0))
-            {
-                _controller.SelectGrid(g.Id);
+                _controller.SelectGrid(id);
                 _controller.FrameGridSelection();
-                return;
             }
-            _controller.SelectGrid(null);
-            var spawn = _controller.SpawnManager.SpawnPoints.FirstOrDefault(sp => sp.Record.Spawn.PathGrid == g.Id);
-            if (spawn != null) _flyToSpawn(spawn);
+            else
+            {
+                var spawn = _controller.SpawnManager.SpawnPoints.FirstOrDefault(sp => sp.Record.Spawn.PathGrid == id);
+                if (spawn != null) _flyToSpawn(spawn);
+            }
+            Selected = id;
+            _picked(true);
         }
 
         void Refresh()
@@ -334,6 +516,7 @@ namespace VisualEQ.Views
                 _fingerprint = 0;
                 _zoneOpen = false;
                 _zonePlan = null;
+                _stretch = null;
             }
             if (_running != null || (FrameTime < _nextCheck && _fingerprint != 0)) return;
             _nextCheck = FrameTime + RecheckSeconds;
@@ -347,6 +530,10 @@ namespace VisualEQ.Views
             var db = _controller.DbFactory;
             var grids = Snapshot();
             var walls = Collider != null ? new WallCheck(Collider) : null;
+            var check = StretchCheck();
+            var walk = StretchLength();
+            var entries = walk == null ? null : _controller.ZoneGrids
+                .GroupBy(z => z.Grid.Id).ToDictionary(z => z.Key, z => z.First().Waypoints.Select(GridCleaner.Copy).ToList());
             _running = Task.Run(() =>
             {
                 var scripts = QuestScripts.Load(folder, zone);
@@ -354,8 +541,47 @@ namespace VisualEQ.Views
                 var names = db == null || ids.Count == 0
                     ? new Dictionary<int, string>()
                     : new SpawnRepository(db).GetNpcTypesBatchAsync(ids).GetAwaiter().GetResult().ToDictionary(n => n.Id, n => n.Name);
-                return GridHealthAnalyzer.Analyze(zone, grids, scripts, names, walls != null ? walls.IsClear : (Func<Vector3, Vector3, bool>)null);
+                // Without a database there is nothing to commit to either.
+                var boats = db == null ? new Dictionary<int, string>()
+                    : new SpawnRepository(db).GetNpcTypesByRaceAsync(GridHealthAnalyzer.BoatRaces).GetAwaiter().GetResult()
+                        .ToDictionary(n => n.Id, n => n.Name);
+                var report = GridHealthAnalyzer.Analyze(zone, grids, scripts, names, boats, walls != null ? walls.IsClear : (Func<Vector3, Vector3, bool>)null, check);
+                // Without the scripts, nobody knows which grids a quest needs; without the boats, which are boats'.
+                if (walk == null || !scripts.Found || db == null) return report;
+                foreach (var g in report.Grids.Where(g => g.LosesNpcs && RouteFixer.Allows(g)))
+                {
+                    var plan = RouteFixer.Plan(g, entries[g.Id], walk);
+                    if (plan.Saves) g.Fix = plan;
+                }
+                return report;
             });
+        }
+
+        Func<Vector3, Vector3, NoWay> StretchCheck()
+        {
+            var paths = _controller.NpcPaths;
+            var from = (paths, (object)Collider);
+            if (_finder == null || _finderFor != from)
+            {
+                _finderFor = from;
+                _finder = paths?.Zone == _controller.CurrentZoneName ? paths?.NewFinder(Collider) : null;
+                _checked = new Dictionary<(Vector3, Vector3), NoWay>();
+                _lengths = new Dictionary<(Vector3, Vector3), float?>();
+            }
+            if (_finder == null) return null;
+
+            var finder = _finder;
+            var known = _checked;
+            return (a, b) => known.TryGetValue((a, b), out var why) ? why : known[(a, b)] = finder.Check(a, b);
+        }
+
+        // Call StretchCheck first: it makes the finder.
+        Func<Vector3, Vector3, float?> StretchLength()
+        {
+            if (_finder == null) return null;
+            var finder = _finder;
+            var known = _lengths;
+            return (a, b) => known.TryGetValue((a, b), out var length) ? length : known[(a, b)] = finder.Length(a, b);
         }
 
         // Never 0, which means "analyze again".
@@ -365,6 +591,7 @@ namespace VisualEQ.Views
             h.Add(_controller.CurrentZoneName);
             h.Add(_controller.Settings.QuestsPath);
             h.Add(RuntimeHelpers.GetHashCode(Collider));     // the zone's walls can come in later
+            h.Add(_controller.NpcPaths?.Ready == true ? RuntimeHelpers.GetHashCode(_controller.NpcPaths) : 0);   // so can the server's maps
             foreach (var z in _controller.ZoneGrids)
             {
                 h.Add(z.Grid.Id);
@@ -387,7 +614,7 @@ namespace VisualEQ.Views
                 Id = id,
                 Type = type,
                 Points = waypoints.OrderBy(w => w.Number)
-                    .Select(w => new GridPoint { Position = new Vector3(w.X, w.Y, w.Z), Keep = w.Pause != 0 || w.Centerpoint != 0 })
+                    .Select(w => new GridPoint { Number = w.Number, Position = new Vector3(w.X, w.Y, w.Z), Keep = w.Pause != 0 || w.Centerpoint != 0 })
                     .ToList(),
             };
 
@@ -406,11 +633,6 @@ namespace VisualEQ.Views
             return grids.Values.ToList();
         }
 
-        static void Wrapped(string text, Vector4? color = null)
-        {
-            if (color.HasValue) ImGui.PushStyleColor(ColorTarget.Text, color.Value);
-            ImGui.TextWrapped(text);
-            if (color.HasValue) ImGui.PopStyleColor();
-        }
+        static void Wrapped(string text, Vector4? color = null) => Look.Wrapped(text, color);
     }
 }

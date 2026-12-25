@@ -5,6 +5,7 @@ using System.Linq;
 using System.Numerics;
 using System.Threading.Tasks;
 using VisualEQ.Database.Configuration;
+using VisualEQ.Database.Models;
 using VisualEQ.Database.Repositories;
 using VisualEQ.EditSystem;
 using VisualEQ.ConverterCore;
@@ -693,6 +694,14 @@ namespace VisualEQ
                 }
             }
 
+            foreach (var id in buffer.ZonePointDeletes) ZonePointManager.Remove(id);
+            foreach (var insert in buffer.ZonePointInserts.Values)
+            {
+                ZonePointManager.ReserveTempId(insert.TempId);
+                if (ZonePointManager.ZonePoints.All(p => p.Row.Id != insert.TempId))
+                    ZonePointManager.Add(new ZonePoint(EditSystem.ZonePointInsertAction.RowOf(insert)));
+            }
+
             foreach (var kv in buffer.ZonePoints)
             {
                 // Incoming rows (owned by other zones) can also carry pending heading edits,
@@ -785,6 +794,8 @@ namespace VisualEQ
 
             foreach (var sp in SpawnManager.SpawnPoints)
                 if (sp.IsDirty) sp.Revert();
+            foreach (var id in PendingBuffer.ZonePointInserts.Keys) ZonePointManager.Remove(id);
+            foreach (var id in PendingBuffer.ZonePointDeletes) ZonePointManager.BringBack(id);
             foreach (var zp in ZonePointManager.AllPoints())
                 if (zp.IsDirty) zp.Revert();
 
@@ -1283,14 +1294,25 @@ namespace VisualEQ
             return a != null;
         }
 
+        public event Action SelectionCleared;
+
+        // The panel sets this: whether the selected NPC is what it shows. While it shows a point of the
+        // NPC's route, the Delete key must not take the NPC.
+        public Func<bool> NpcShown;
+
+        // Set to open the main menu with its settings unfolded.
+        public bool OpenSettingsInMenu;
+
         // Wired to Escape. Clears model selection (which cascades to SpawnManager via the
-        // OnSelectionChanged event chain) and the waypoint sub-selection.
+        // OnSelectionChanged event chain) and everything else that can be picked.
         public void ClearSelection()
         {
             ModelSelector?.ClearSelection();
             Engine?.WaypointEditor?.ClearSelection();
             Engine?.ZonePointEditor?.ClearSelection();
             ZonePointManager?.ClearSelection();
+            SelectGrid(null);
+            SelectionCleared?.Invoke();
         }
 
         // Wired to F. Puts the camera face-to-face with the selected spawn using the same
@@ -1339,6 +1361,11 @@ namespace VisualEQ
             // Incoming rows' spatial anchor is the landing pad at SceneTarget (not the
             // source coord, which is in another zone anyway).
             var anchor  = zp.IsIncoming ? zp.SceneTarget : zp.SceneCenter;
+            // 999999 means "anywhere", not a place: look at the middle of the zone on that axis.
+            var bounds = Engine.ZoneBounds;
+            var middle = bounds.HasValue ? (bounds.Value.Min + bounds.Value.Max) * 0.5f : Vector3.Zero;
+            float Place(float at, float mid) => ZonePointSystem.ZonePointWildcards.IsWildcard(at) ? mid : at;
+            anchor = new Vector3(Place(anchor.X, middle.X), Place(anchor.Y, middle.Y), Place(anchor.Z, middle.Z));
             Camera.Position = anchor - forward * 60f + new Vector3(0, 0, 20f);
             Camera.LookAt(anchor);
         }
@@ -1355,22 +1382,52 @@ namespace VisualEQ
             var zg = ZoneGrids.FirstOrDefault(g => g.Grid != null && g.Grid.Id == SelectedGridId.Value);
             if (zg == null || zg.Waypoints.Count == 0) return;
 
+            var waypoints = zg.Waypoints.OrderBy(w => w.Number).Select(g => new Vector3(g.Y, g.X, g.Z)).ToList();
+            LookAlong(waypoints[0], waypoints.Skip(1));
+        }
+
+        // Selects one end of a stretch that Grid Health lists, and looks from there to the other end.
+        public void GoToStretch(int gridId, int number, int otherNumber)
+        {
+            SelectGrid(gridId);
+            var waypoints = ZoneGrids.FirstOrDefault(g => g.Grid.Id == gridId)?.Waypoints;
+            var here = waypoints?.FirstOrDefault(w => w.Number == number);
+            var there = waypoints?.FirstOrDefault(w => w.Number == otherNumber);
+            if (here == null || there == null) return;
+
+            var at = new Vector3(here.Y, here.X, here.Z);
+            Engine.WaypointEditor.Select(new Engine.WaypointEditor.Handle { GridId = gridId, Number = number, ScenePos = at });
+            LookAlong(at, new[] { new Vector3(there.Y, there.X, there.Z) });
+        }
+
+        // Looks along the part of a stretch that has no way, from where the NPC leaves the walkable ground.
+        public void GoToNoWay(int gridId, int from, int to)
+        {
+            GoToStretch(gridId, from, to);
+            var waypoints = ZoneGrids.FirstOrDefault(g => g.Grid.Id == gridId)?.Waypoints;
+            var a = waypoints?.FirstOrDefault(w => w.Number == from);
+            var b = waypoints?.FirstOrDefault(w => w.Number == to);
+            var path = a == null || b == null ? null : _npcPaths?.Find(new Vector3(a.X, a.Y, a.Z), new Vector3(b.X, b.Y, b.Z));
+            if (path == null || path.LostAt < 0) return;
+            var scene = path.Points.Skip(path.LostAt).Select(p => new Vector3(p.Y, p.X, p.Z)).ToList();
+            LookAlong(scene[0], scene.Skip(1));
+        }
+
+        // Scene coordinates.
+        void LookAlong(Vector3 basePos, IEnumerable<Vector3> next)
+        {
             const float PreferredDistance = 40f;
             const float MinDistance = 5f;
             const float EyeHeight = 15f;
             const float CastHeight = 3f;
             const float WallPadding = 2f;
 
-            Vector3 ToScene(Database.Models.GridEntry g) => new Vector3(g.Y, g.X, g.Z);
-            var waypoints = zg.Waypoints.OrderBy(w => w.Number).ToList();
-            var basePos = ToScene(waypoints[0]);
-
-            // Back away from the first waypoint that is not on top of waypoint 1. A grid
+            // Back away from the first waypoint that is not on top of this one. A grid
             // with a single waypoint (or all at one spot) keeps the current view direction.
             var back = Vector3.Zero;
-            foreach (var wp in waypoints.Skip(1))
+            foreach (var p in next)
             {
-                var d = basePos - ToScene(wp);
+                var d = basePos - p;
                 d.Z = 0;
                 if (d.LengthSquared() > 1f) { back = Vector3.Normalize(d); break; }
             }
@@ -2257,6 +2314,7 @@ namespace VisualEQ
         public void DeleteSelectedSpawn()
         {
             if (!EditModeEnabled) return;
+            if (NpcShown?.Invoke() == false) return;
             var sp = SpawnManager.Selected;
             if (sp == null) return;
             // Idempotency: if this id is already in the buffer, don't push a duplicate action.
@@ -2327,6 +2385,35 @@ namespace VisualEQ
             }
             PendingPlacementScenePos = sceneHitPos;
             PendingPlacementRequested?.Invoke();
+        }
+
+        // The same for the ground in the middle of the view, or else the ground just in front of the camera.
+        public void PlaceSpawnInView()
+        {
+            const float InFront = 15f, Reach = 150f, Step = 10f;
+            var eye = Camera.Position + new Vector3(0, 0, FpsCamera.CameraHeight);
+            var ahead = Vector3.Normalize(Vector3.Transform(FpsCamera.Forward, Camera.LookRotation));
+            var hit = Collider?.FindIntersection(eye, ahead);
+            var reach = hit.HasValue ? (hit.Value.Item2 - eye).Length() - 2f : float.MaxValue;
+
+            // Down to the floor from somewhere along the view, but never behind a wall.
+            Vector3 Floor(float distance)
+            {
+                var above = eye + ahead * Math.Max(0f, Math.Min(reach, distance));
+                return Collider?.FindIntersection(above + new Vector3(0, 0, 2f), new Vector3(0, 0, -1))?.Item2 ?? above;
+            }
+
+            // Only a look down is at the ground. Otherwise closer by when the floor drops away, as at a canal.
+            var spot = Floor(ahead.Z < -0.2f && reach < Reach ? Reach : InFront);
+            if (ahead.Z >= -0.2f || reach >= Reach)
+                foreach (var distance in new[] { InFront, 10f, 6f, 3f })
+                {
+                    var closer = Floor(distance);
+                    if (Math.Abs(closer.Z - Camera.Position.Z) > Step) continue;
+                    spot = closer;
+                    break;
+                }
+            OnCtrlDoubleClickTerrain(spot);
         }
 
         // Cleared when the picker modal is dismissed (either confirmed or cancelled).
@@ -3013,6 +3100,7 @@ namespace VisualEQ
 
         // The ways NPCs take between waypoints, from the server's navigation mesh.
         ServerMaps.NpcPaths _npcPaths;
+        public ServerMaps.NpcPaths NpcPaths => _npcPaths;
         string _npcPathsFolder;
         int _pathLinks, _pathLost, _pathPending;
 
@@ -3032,6 +3120,73 @@ namespace VisualEQ
             }
             _npcPaths?.BeginFrame(Collider);
         }
+
+        // Walls that zone the wrong people. Finding out takes up to some seconds, so it runs in the
+        // background, one wall at a time, and again when a wall changes.
+        readonly Dictionary<int, (string Shape, ZonePointSystem.WallSide.Finding Finding)> _wallSides =
+            new Dictionary<int, (string, ZonePointSystem.WallSide.Finding)>();
+        System.Threading.Tasks.Task<ZonePointSystem.WallSide.Finding> _wallTask;
+        (int Id, string Shape, ServerMaps.NpcPaths Maps) _wallAsked;
+        ServerMaps.NpcPaths _wallMaps;
+
+        static string WallShape(TrilogyZonePoint r) =>
+            FormattableString.Invariant($"{r.UseNewZoning} {r.X} {r.Y} {r.MinVert} {r.MaxVert} {r.KeepX} {r.KeepY} {r.KeepZ}");
+
+        // Null while it isn't known yet, or when the wall is fine.
+        public ZonePointSystem.WallSide.Finding BadWall(ZonePoint line) =>
+            line != null && _wallSides.TryGetValue(line.Row.Id, out var known) && known.Finding?.Bad == true &&
+            known.Shape == WallShape(line.Row) ? known.Finding : null;
+
+        void CheckWallSides()
+        {
+            if (_wallMaps != _npcPaths) _wallSides.Clear();
+            _wallMaps = _npcPaths;
+            if (_wallTask != null)
+            {
+                if (!_wallTask.IsCompleted) return;
+                if (_wallTask.IsFaulted) Console.WriteLine($"[WallSide] {_wallTask.Exception?.GetBaseException()}");
+                if (_wallAsked.Maps == _npcPaths)
+                    _wallSides[_wallAsked.Id] = (_wallAsked.Shape, _wallTask.IsFaulted ? null : _wallTask.Result);
+                _wallTask = null;
+            }
+            if (_npcPaths?.Ready != true || Collider == null || _npcPaths.Zone != CurrentZoneName) return;
+
+            bool Unknown(ZonePoint l) => l.Row.UseNewZoning != 0 &&
+                (!_wallSides.TryGetValue(l.Row.Id, out var known) || known.Shape != WallShape(l.Row));
+            var picked = ZonePointManager.Selected;
+            var next = picked != null && !picked.IsIncoming && Unknown(picked) ? picked : ZonePointManager.ZonePoints.FirstOrDefault(Unknown);
+            if (next == null) return;
+
+            var r = next.Row;
+            var wall = new TrilogyZonePoint
+            {
+                UseNewZoning = r.UseNewZoning, X = r.X, Y = r.Y, Z = r.Z, MinVert = r.MinVert, MaxVert = r.MaxVert,
+                KeepX = r.KeepX, KeepY = r.KeepY, KeepZ = r.KeepZ, Zone = r.Zone,
+            };
+            var npcs = SpawnManager.SpawnPoints.Select(sp => new Vector3(sp.OriginalPosition.Y, sp.OriginalPosition.X, sp.OriginalPosition.Z)).ToList();
+            var ways = _npcPaths.NewFinder(Collider);
+            _wallAsked = (r.Id, WallShape(r), _npcPaths);
+            _wallTask = System.Threading.Tasks.Task.Run(() => ZonePointSystem.WallSide.Check(wall, npcs, ways));
+        }
+
+        public void TurnWallIntoBoxes(ZonePoint line)
+        {
+            var boxes = BadWall(line)?.Boxes;
+            if (boxes == null) return;
+            foreach (var box in boxes)
+            {
+                // Where it leads may have changed since the check.
+                box.TargetZone = line.Row.TargetZone;
+                box.TargetX = line.Row.TargetX;
+                box.TargetY = line.Row.TargetY;
+                box.TargetZ = line.Row.TargetZ;
+                box.Heading = line.Row.Heading;
+                box.Id = ZonePointManager.NextTempId();
+            }
+            RecordAction(new EditSystem.ZonePointWallToBoxAction(line, boxes));
+        }
+
+        static readonly Vector3 NoWayColor = new Vector3(1f, 0.2f, 0.2f);
 
         // Draws how an NPC gets from one place to the next (DB coordinates): red where the server finds
         // no way and the NPC goes straight, faint and straight until the way is worked out.
@@ -3053,7 +3208,7 @@ namespace VisualEQ
                 return;
             }
             if (count && path.LostAt >= 0) _pathLost++;
-            var lost = new Vector4(1f, 0.2f, 0.2f, color.W);
+            var lost = new Vector4(NoWayColor, color.W);
             for (var i = 0; i + 1 < path.Points.Count; i++)
                 lines.Add((Scene(path.Points[i]), Scene(path.Points[i + 1]), i == path.LostAt ? lost : color));
         }
@@ -3082,9 +3237,24 @@ namespace VisualEQ
             _gridPreviewAt = FrameTime;
         }
 
+        // Gives the waypoints back to the mouse at once.
+        public void HideGridPreview() => _gridPreview = null;
+
+        // The stretch picked in Grid Health, shown through walls. Handed over every frame, like the preview.
+        (int Grid, int From, int To) _shownStretch;
+        float _shownStretchAt = float.NegativeInfinity;
+
+        public void ShowStretch(int gridId, int from, int to)
+        {
+            _shownStretch = (gridId, from, to);
+            _shownStretchAt = FrameTime;
+        }
+
+        bool StretchShown => _shownStretch.Grid == SelectedGridId && FrameTime - _shownStretchAt <= 0.25f;
+
         // The waypoints can't be grabbed while the preview is up: the old and new ones would be hard
         // to tell apart.
-        bool DrawGridPreview(List<(Vector3 A, Vector3 B, Vector4 Color)> lines)
+        bool DrawGridPreview(List<(Vector3 A, Vector3 B, Vector4 Color)> lines, List<(Vector3 A, Vector3 B, Vector4 Color)> onTop)
         {
             var c = _gridPreview;
             if (c == null || c.GridId != SelectedGridId || FrameTime - _gridPreviewAt > 0.25f) return false;
@@ -3107,8 +3277,13 @@ namespace VisualEQ
                 lines.Add((p - new Vector3(0, 3, 0), p + new Vector3(0, 3, 0), color));
                 lines.Add((p, p + new Vector3(0, 0, 12), color));
             }
+            var was = new List<(Vector3 A, Vector3 B, Vector4 Color)>();
             for (var i = 0; i + 1 < c.Before.Count; i++)
-                AddNpcPath(lines, Db(c.Before[i]), Db(c.Before[i + 1]), old, Vector3.Zero, false);
+                AddNpcPath(was, Db(c.Before[i]), Db(c.Before[i + 1]), old, Vector3.Zero, false);
+            // What is wrong with the old route shows, also through walls.
+            foreach (var l in was)
+                if (new Vector3(l.Color.X, l.Color.Y, l.Color.Z) == NoWayColor) onTop.Add((l.A, l.B, new Vector4(NoWayColor, 1f)));
+                else lines.Add(l);
             SetPathNote();
             return true;
         }
@@ -3122,13 +3297,14 @@ namespace VisualEQ
         void UpdatePathGrids()
         {
             var lines = new List<(Vector3 A, Vector3 B, Vector4 Color)>();
+            var onTop = new List<(Vector3 A, Vector3 B, Vector4 Color)>();
             var candidates = new List<Engine.WaypointEditor.Handle>();
             BeginNpcPaths();
 
-            if (Settings.ShowPathGrids && DrawGridPreview(lines))
+            if (Settings.ShowPathGrids && !StretchShown && DrawGridPreview(lines, onTop))
             {
                 Engine.WaypointEditor.SetCandidates(candidates);
-                Engine.SetPathGridLines(lines);
+                Engine.SetPathGridLines(lines, onTop);
                 return;
             }
 
@@ -3180,21 +3356,36 @@ namespace VisualEQ
 
                 var inOrder = gridType.HasValue && GridHealth.GridHealthAnalyzer.WalksInOrder(gridType.Value);
                 var faint = new Vector4(baseColor.X, baseColor.Y, baseColor.Z, 0.35f);
-                for (int i = 0; i + 1 < waypoints.Count; i++)
+                // Next to a picked stretch, the rest of the grid steps back.
+                var stretchShown = StretchShown;
+                var lineColor = stretchShown ? faint : baseColor;
+                if (!inOrder)
+                    for (int i = 0; i + 1 < waypoints.Count; i++)
+                        lines.Add((Live(waypoints[i]), Live(waypoints[i + 1]), faint));
+                foreach (var link in GridHealth.GridHealthAnalyzer.Links(gridType, waypoints.Count))
                 {
-                    var a = Live(waypoints[i]);
-                    var b = Live(waypoints[i + 1]);
-                    if (inOrder) AddNpcPath(lines, ToDb(a), ToDb(b), baseColor, Vector3.Zero, true);
-                    else lines.Add((a, b, faint));
+                    var from = waypoints[link.From];
+                    var to = waypoints[link.To];
+                    AddNpcPath(lines, ToDb(Live(from)), ToDb(Live(to)), lineColor, Vector3.Zero, true);
+                    if (!stretchShown || from.Number != _shownStretch.From || to.Number != _shownStretch.To) continue;
+
+                    AddNpcPath(onTop, ToDb(Live(from)), ToDb(Live(to)), baseColor, Vector3.Zero, false);
+                    foreach (var end in new[] { from, to })
+                    {
+                        var isSelected = selectedHandle.HasValue && selectedHandle.Value.GridId == end.GridId
+                            && selectedHandle.Value.Number == end.Number;
+                        onTop.Add((Live(end), Live(end) + new Vector3(0, 0, 30f), isSelected ? green : baseColor));
+                    }
                 }
-                if (gridType == GridHealth.GridHealthAnalyzer.Circular && waypoints.Count > 2)
-                    AddNpcPath(lines, ToDb(Live(waypoints[waypoints.Count - 1])), ToDb(Live(waypoints[0])), baseColor, Vector3.Zero, true);
 
                 if (inOrder) SetPathNote();
                 else if (waypoints.Count > 1)
+                {
+                    PathNoteIsBad = !gridType.HasValue;
                     PathNote = gridType.HasValue
                         ? "The NPCs pick their next waypoint at random. The faint lines only show the order in the database."
                         : "The grid table has no row for this grid, so its NPCs don't walk it.";
+                }
 
                 // Waypoint markers were getting lost on bright surfaces (cshome marble
                 // floor, freporte cobblestone). Two changes: (1) bumped arm length so
@@ -3221,7 +3412,7 @@ namespace VisualEQ
                     float arm;
                     if (isSelected && isDragging) { color = brightGreen; arm = draggingArmLength; }
                     else if (isSelected)          { color = green;       arm = selectedArmLength; }
-                    else                          { color = baseColor;   arm = armLength; }
+                    else                          { color = lineColor;   arm = armLength; }
 
                     var xyLevel = scenePos + new Vector3(0, 0, FloorLift);
                     lines.Add((xyLevel - new Vector3(arm, 0, 0), xyLevel + new Vector3(arm, 0, 0), color));
@@ -3288,7 +3479,7 @@ namespace VisualEQ
             }
 
             Engine.WaypointEditor.SetCandidates(candidates);
-            Engine.SetPathGridLines(lines);
+            Engine.SetPathGridLines(lines, onTop);
         }
 
         // Builds and pushes the zone-point primitive lists AND the editor's candidate
@@ -3307,6 +3498,7 @@ namespace VisualEQ
                 return;
             }
 
+            CheckWallSides();
             var selected = ZonePointManager.Selected;
 
             // Recompute sandwich status for every owned row. Cheap enough to run per frame

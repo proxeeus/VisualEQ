@@ -13,10 +13,9 @@ using static VisualEQ.Engine.Globals;
 
 namespace VisualEQ.Views
 {
-    // Fixed left-side sidebar with collapsible sections. Replaces the previously-floating
-    // StatusView, TeleportView, and ModelEditorView so widget clutter doesn't overlap the
-    // 3D viewport. Only visible while a zone is loaded. Section order and panel width
-    // persist to settings.json.
+    // The main screen while a zone is loaded: bars at the top and bottom, lists on the left, the picked
+    // thing on the right. The frame is in SidebarLayout.cs, the panels in SidebarPanels.cs; this file has
+    // the fields, dialogs and NPC editors they use.
     public class SidebarView : BaseView
     {
         private Gui _gui;
@@ -57,6 +56,7 @@ namespace VisualEQ.Views
         public override void Setup(Gui gui)
         {
             _gui = gui;
+            Look.Apply();
             _widget = new SidebarWidget(this);
             if (Controller.CurrentZoneName != null) ShowWidget();
         }
@@ -101,14 +101,10 @@ namespace VisualEQ.Views
             if (model != null)
             {
                 UpdatePosDisplay(model.Position);
-                StatusMessage = "Model selected!";
-                MessageTimer = 3f;
             }
             else
             {
                 PosX = PosY = PosZ = "0";
-                StatusMessage = "Model deselected";
-                MessageTimer = 3f;
             }
         }
 
@@ -126,7 +122,7 @@ namespace VisualEQ.Views
         internal void TeleportToCoords(float dbX, float dbY, float dbZ)
         {
             Camera.Position = new Vector3(dbY, dbX, dbZ);
-            StatusMessage = $"Teleported to (X={dbX:F1}, Y={dbY:F1}, Z={dbZ:F1})";
+            StatusMessage = $"You are at X {dbX:F1}  Y {dbY:F1}  Z {dbZ:F1}";
             MessageTimer = 3f;
         }
 
@@ -146,55 +142,10 @@ namespace VisualEQ.Views
         }
     }
 
-    internal class SidebarWidget : BaseWidget
+    internal partial class SidebarWidget : BaseWidget
     {
-        // Section IDs — stable strings used in the saved order list. Adding a new section?
-        // Append its ID to DefaultOrder and add a switch case in RenderSectionById.
-        public const string SectionStatus       = "status";
-        public const string SectionPending      = "pending_changes";
-        public const string SectionSpawnInfo    = "spawn_info";
-        public const string SectionWaypointInfo = "waypoint_info";
-        public const string SectionSpawnList    = "spawn_list";
-        public const string SectionGridList     = "grid_list";
-        public const string SectionGridHealth   = "grid_health";
-        public const string SectionZonePoints   = "zone_points";
-        public const string SectionTeleport     = "teleport";
-        public const string SectionModelEditor  = "model_editor";
-        public const string SectionNpcDetails   = "npc_details";
-
-        static readonly string[] DefaultOrder = { SectionStatus, SectionPending, SectionSpawnInfo, SectionNpcDetails, SectionWaypointInfo, SectionSpawnList, SectionGridList, SectionGridHealth, SectionZonePoints, SectionModelEditor, SectionTeleport };
-
         private readonly SidebarView _view;
-        private readonly GridHealthSection _gridHealth;
-
-        // Resize IS allowed — ResizeFromAnySide lets the user drag the right edge directly.
-        // Height is forced to full window height each frame via SetWindowSize.
-        // Scroll is handled by a BeginChild inside the window (the outer window's
-        // scroll in ImGui.NET 0.4.6 caps at ~one page of content). NoScrollbar
-        // suppresses the outer's own bar — we don't want two visible bars stacking —
-        // but we do NOT pass NoScrollWithMouse: on this ImGui version that flag on
-        // the outer eats wheel events before they can reach the inner child, so the
-        // scrollbar renders but the wheel does nothing.
-        private const WindowFlags PinnedPanel =
-            WindowFlags.NoTitleBar | WindowFlags.NoMove |
-            WindowFlags.NoCollapse | WindowFlags.NoBringToFrontOnFocus |
-            WindowFlags.NoSavedSettings | WindowFlags.ResizeFromAnySide |
-            WindowFlags.NoScrollbar;
-
-        private const float DefaultWidth = 380f;
-        private const float MinWidth = 180f;
-        private const float MinRightGutter = 200f; // leave at least this many px for the 3D view
-        private const float WidthSaveDebounceSec = 0.5f;
-        // Small aesthetic bottom gap. Was 60px to reserve space against a taskbar
-        // that could overlap the app on Parallels ARM64 setups, but EngineCore's
-        // TryFitToWorkArea now sizes the OS window to Win32's work-area rect
-        // (screen minus taskbar/etc.) explicitly, so we no longer need to leave a
-        // huge buffer inside the sidebar. 4px keeps the last row from touching the
-        // bottom pixel; anything more is wasted usable height.
-        private const float BottomSafeAreaPx = 4f;
-
-        private float _width;
-        private readonly List<string> _order;
+        private readonly GridHealthSection _routes;
 
         // Spawn list filter — persists across frames (widget lives for the whole session).
         private readonly byte[] _spawnListFilter = new byte[128];
@@ -203,10 +154,6 @@ namespace VisualEQ.Views
         // 64 bytes covers three signed floats with generous separator slop.
         private readonly byte[] _teleportInputBuf = new byte[64];
         private string _teleportError;
-
-        // Grid list filter — mirrors the spawn-list pattern. Substring match against the
-        // grid id (short enough that 64 bytes is generous).
-        private readonly byte[] _gridListFilter = new byte[64];
 
         // Commit-to-DB dialog state. Modal draws over the whole screen when != None.
         private enum CommitPhase { None, Confirm, Running, Result }
@@ -266,13 +213,9 @@ namespace VisualEQ.Views
         // Delete-confirmation state. Two-click gate — first click arms, second click within
         // DeleteConfirmSeconds actually deletes. Simpler than a modal, matches the
         // "click twice to confirm" convention.
-        private int _zpDeleteArmedForId;
-        private float _zpDeleteArmedAt;
-        private const float DeleteConfirmSeconds = 3f;
-
-        // Spawn Info delete button — same two-click arm/confirm pattern as zone-points.
-        private int _spDeleteArmedForId;
-        private float _spDeleteArmedAt;
+        private string _deleteArmedFor;
+        private float _deleteArmedAt;
+        private const float DeleteConfirmSeconds = 5f;
 
         // NPC picker modal (Slice 3). Opened by ShowNpcPicker flag (set by Controller
         // event via SidebarView). Fetch runs on background Task; results ranked by
@@ -337,17 +280,8 @@ namespace VisualEQ.Views
         private float _spawnPosBeforeScalar;
         private Vector3 _spawnPosBeforeScene;
 
-        // Waypoint delete-confirmation state. Key is the "gridId:number" composite so the
-        // arm survives frame-to-frame even if selection briefly clears.
-        private string _wpDeleteArmedForKey;
-        private float _wpDeleteArmedAt;
-
         // Grid-metadata edits track their pre-mutation value at combo-select time (they
         // fire immediately, no field-active transition needed).
-
-        // Debounced settings save — flush when width has been stable for a moment.
-        private bool _widthDirty;
-        private float _widthDirtyAt;
 
         // NPC-details fetch state (Slice 1 read-side). Task fires whenever the primary NPC
         // of the SelectedSpawn changes; result cached against that id so re-selecting the
@@ -549,188 +483,37 @@ namespace VisualEQ.Views
         public SidebarWidget(SidebarView view)
         {
             _view = view;
-            _gridHealth = new GridHealthSection(view.Controller, Id.ToString(), FlyToAndSelect);
-
-            var settings = view.Controller.Settings;
-            _width = settings.SidebarWidth > 0 ? settings.SidebarWidth : DefaultWidth;
-
-            _order = (settings.SidebarSectionOrder != null && settings.SidebarSectionOrder.Count > 0)
-                ? new List<string>(settings.SidebarSectionOrder)
-                : new List<string>(DefaultOrder);
-
-            // Ensure any newly-added section (e.g. after upgrade) shows up at the end.
-            foreach (var def in DefaultOrder)
-                if (!_order.Contains(def)) _order.Add(def);
-            // Drop any unknown section IDs so a corrupt/legacy settings file doesn't leave gaps.
-            _order.RemoveAll(id => Array.IndexOf(DefaultOrder, id) < 0);
+            _routes = new GridHealthSection(view.Controller, Id.ToString(), FlyToAndSelect, PickedRoute);
+            SetUpLayout();
         }
 
-        public override void Render(Gui gui)
+        // Only one at a time. The save dialogs come first: Ctrl+double-click can ask for the NPC picker
+        // while one of them is open.
+        void RenderDialogs(Gui gui)
         {
-            var winW = gui.Dimensions.X;
-            // Reserve safe area at the bottom so scroll-to-end reveals the last row above
-            // any OS taskbar overlap.
-            var winH = Math.Max(100f, gui.Dimensions.Y - BottomSafeAreaPx);
-
-            ImGui.SetNextWindowPos(new Vector2(0, 0), Condition.Always, Vector2.Zero);
-            ImGui.SetNextWindowSize(new Vector2(_width, winH), Condition.FirstUseEver);
-
-            ImGui.BeginWindow($"Sidebar###{Id}", PinnedPanel);
-
-            var current = ImGui.GetWindowSize();
-            var w = current.X;
-            if (w < MinWidth) w = MinWidth;
-            if (w > winW - MinRightGutter) w = winW - MinRightGutter;
-
-            // Only force-set the window size when there's a MEANINGFUL drift — either
-            // width clamp fired (user dragged past bounds) or height needs to grow/
-            // shrink by more than a handful of pixels (OS window resize). Calling
-            // SetWindowSize every frame on tiny sub-pixel drifts appears to reset
-            // the sidebar's scroll offset in ImGui.NET 0.4.6, capping user scroll at
-            // ~one page of content — the "can't scroll indefinitely" bug.
-            var widthNeedsClamp = System.Math.Abs(current.X - w) > 0.5f;
-            var heightDrifted   = System.Math.Abs(current.Y - winH) > 10f;
-            if (widthNeedsClamp || heightDrifted)
-                ImGui.SetWindowSize(new Vector2(w, winH));
-
-            // Persist the (possibly-user-dragged) width for settings.json.
-            if (Math.Abs(w - _width) > 0.5f)
-            {
-                _width = w;
-                _widthDirty = true;
-                _widthDirtyAt = FrameTime;
-            }
-
-            RenderModeBanner();
-
-            // Query the remaining space AFTER the banner draws, then size the child
-            // to fill it explicitly. Passing 0 (fill-parent) in ImGui.NET 0.4.6
-            // miscalculates when the parent's own content-region tracking is off,
-            // silently clipping bottom content without exposing a scrollbar.
-            var avail  = ImGui.GetContentRegionAvailable();
-            var childH = System.Math.Max(50f, avail.Y - 4f); // small footer margin
-
-            // Hint a very large virtual content size to the NEXT (child) window
-            // via raw cimgui P/Invoke — ImGui.NET 0.4.6's C# wrapper never bound
-            // SetNextWindowContentSize, and without it the child's scroll extent
-            // caps at ~one page, making tall sidebars unreachable regardless of
-            // BeginChild flags. 20000 is safely larger than any realistic sidebar
-            // content height (all sections expanded totals well under that);
-            // scrollbar thumb will look small but the bar reaches the actual end.
-            NsimGui.CimguiRaw.igSetNextWindowContentSize(new NsimGui.CimguiRaw.ImVec2(0f, 20000f));
-
-            // AlwaysVerticalScrollbar so the scrollbar is visible even when content
-            // fits (users know they CAN scroll — no confusion about missing widgets).
-            ImGui.BeginChild($"###{Id}scroll", new Vector2(0, childH), false,
-                WindowFlags.AlwaysVerticalScrollbar);
-
-            for (int i = 0; i < _order.Count; i++)
-                RenderSectionById(_order[i], i);
-
-            ImGui.EndChild();
-            ImGui.EndWindow();
-
-            // Draw the edit-mode viewport border AFTER EndWindow so it sits above everything.
-            if (_view.Controller.EditModeEnabled)
-                DrawEditModeBorder(gui);
-
-            // World-space nameplates above every spawn. Uses gui.Dimensions
-            // (ImGui's own coord range) — engine.Width is in a different coord space
-            // when the framebuffer is DPI-scaled, which is what caused the "nameplate
-            // drifts across screen as I move" bug.
-            DrawNameplates(gui, _view.Controller, _width);
-
-            // Always-visible coordinate overlay in the top-right — camera + selected spawn +
-            // drag delta. Renders as its own small ImGui window with no chrome.
-            RenderCoordinateHud(gui);
-
-            // Modal precedence: commit dialog first, then discard confirm, then F10 warning,
-            // then NPC picker, then FK picker. Only one shows at a time; NPC / FK pickers
-            // sit last so the more important buffer-lifecycle modals always win when the
-            // user Ctrl+double-clicks during e.g. a commit prompt.
-            if (_commitPhase != CommitPhase.None)
-                RenderCommitDialog(gui);
-            else if (_discardConfirmActive)
-                RenderDiscardConfirmDialog(gui);
-            else if (_view.ShowF10Warning)
-                RenderF10WarningDialog(gui);
+            if (_commitPhase != CommitPhase.None) RenderCommitDialog(gui);
+            else if (_discardConfirmActive) RenderDiscardConfirmDialog(gui);
+            else if (_view.ShowF10Warning) RenderF10WarningDialog(gui);
             else
             {
-                // Latch the sidebar-view request → widget-owned state on first render
-                // so subsequent frames stay in the modal until user confirms/cancels.
                 if (_view.ShowNpcPicker && !_npcPickerActive)
                 {
-                    BeginNpcPicker(_view.Controller.PendingPlacementScenePos ?? System.Numerics.Vector3.Zero);
+                    BeginNpcPicker(_view.Controller.PendingPlacementScenePos ?? Vector3.Zero);
                     _view.ShowNpcPicker = false;
                 }
-                if (_npcPickerActive)
-                    RenderNpcPickerDialog(gui);
-                else if (_fkPickerActive)
-                    RenderFkPickerDialog(gui);
-                else if (_searchPickerActive)
-                    RenderSearchPickerDialog(gui);
-                else if (_cloneConfirmActive)
-                    RenderCloneConfirmDialog(gui);
-                else if (_createEmptyActive)
-                    RenderCreateEmptyDialog(gui);
-                else if (_duplicateConfirmActive)
-                    RenderDuplicateConfirmDialog(gui);
-                else if (_factionMgrActive)
-                    RenderManageFactionSetsDialog(gui);
+                if (_npcPickerActive) RenderNpcPickerDialog(gui);
+                else if (_fkPickerActive) RenderFkPickerDialog(gui);
+                else if (_searchPickerActive) RenderSearchPickerDialog(gui);
+                else if (_cloneConfirmActive) RenderCloneConfirmDialog(gui);
+                else if (_createEmptyActive) RenderCreateEmptyDialog(gui);
+                else if (_duplicateConfirmActive) RenderDuplicateConfirmDialog(gui);
+                else if (_factionMgrActive) RenderManageFactionSetsDialog(gui);
             }
-        }
-
-        // Small always-visible overlay showing camera + selection state. Positioned in the
-        // top-right corner of the OS window; grows/shrinks based on how much info there is.
-        void RenderCoordinateHud(Gui gui)
-        {
-            const float hudW = 300f;
-            var pos = new Vector2(gui.Dimensions.X - hudW - 8f, 8f);
-
-            ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
-            ImGui.SetNextWindowSize(new Vector2(hudW, 0), Condition.Always);
-
-            const WindowFlags flags = WindowFlags.NoTitleBar | WindowFlags.NoMove
-                                    | WindowFlags.NoResize   | WindowFlags.NoCollapse
-                                    | WindowFlags.NoSavedSettings | WindowFlags.NoBringToFrontOnFocus
-                                    | WindowFlags.NoInputs   | WindowFlags.AlwaysAutoResize;
-
-            ImGui.BeginWindow($"###{Id}Hud", flags);
-
-            var cam = Camera.Position;
-            // Camera.Position is scene-space (X/Y swapped from DB per CLAUDE.md §8).
-            // Un-swap so the labels match DB coord axes and cross-reference 1:1 with
-            // the EQ client's /loc output and the trilogy_zone_points x/y/z columns.
-            ImGui.Text($"Cam: X={cam.Y:F0}  Y={cam.X:F0}  Z={cam.Z:F0}");
-
-            var sp = _view.SelectedSpawn;
-            if (sp != null)
-            {
-                // Scene → DB coord un-swap for the readout.
-                var p = sp.Model.Position;
-                ImGui.Text($"Sel: X={p.Y:F0}  Y={p.X:F0}  Z={p.Z:F0}  H={sp.CurrentHeading:F0}");
-                if (sp.IsDirty)
-                {
-                    var op = sp.OriginalPosition;
-                    var dx = p.Y - op.Y;
-                    var dy = p.X - op.X;
-                    var dz = p.Z - op.Z;
-                    ImGui.Text($"Δ:   dX={dx:+0;-0}  dY={dy:+0;-0}  dZ={dz:+0;-0}");
-                }
-            }
-
-            var wp = _view.Controller.Engine.WaypointEditor.Selected;
-            if (wp.HasValue)
-            {
-                var s = wp.Value.ScenePos;
-                ImGui.Text($"WP:  grid={wp.Value.GridId}  #{wp.Value.Number}  X={s.Y:F0}  Y={s.X:F0}  Z={s.Z:F0}");
-            }
-
-            ImGui.EndWindow();
         }
 
         void BeginCommit()
         {
+            FinishEdits();
             var buffer = _view.Controller.PendingBuffer;
             if (buffer == null || buffer.IsEmpty) return;
             _commitEditCountSnapshot        = buffer.TotalPending;
@@ -803,19 +586,9 @@ namespace VisualEQ.Views
                 _commitPhase = CommitPhase.Result;
             }
 
-            const float dlgW = 460f;
-            var dlgH = (_commitPhase == CommitPhase.Result ? 210f : 180f) +
-                       (_commitGridRewritesSnapshot == 0 ? 0f : _commitPhase == CommitPhase.Result ? 110f : 20f);
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
-
-            ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
-            ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.Always);
-
-            const WindowFlags flags = WindowFlags.NoTitleBar | WindowFlags.NoMove
-                                    | WindowFlags.NoResize   | WindowFlags.NoCollapse
-                                    | WindowFlags.NoSavedSettings;
-
-            ImGui.BeginWindow($"###{Id}CommitDlg", flags);
+            ImGui.SetNextWindowPos(Screen(gui) / 2f, Condition.Always, new Vector2(0.5f, 0.5f));
+            ImGui.SetNextWindowSize(new Vector2(460, 0), Condition.Always);
+            ImGui.BeginWindow($"###{Id}CommitDlg", Popup | WindowFlags.AlwaysAutoResize);
 
             switch (_commitPhase)
             {
@@ -830,47 +603,47 @@ namespace VisualEQ.Views
         void RenderCommitConfirm()
         {
             var db = _view.Controller.Settings.Database;
-            ImGui.Text($"Commit {_commitEditCountSnapshot} pending edits?");
+            ImGui.Text($"Save {Changes(_commitEditCountSnapshot)} to the database?");
             if (_commitSpawnCountSnapshot > 0)
-                ImGui.Text($"  {_commitSpawnCountSnapshot} spawn edit(s)");
+                ImGui.Text($"  {_commitSpawnCountSnapshot} moved or changed spawn(s)");
             if (_commitSpawnDeleteCountSnapshot > 0)
-                ImGui.Text($"  {_commitSpawnDeleteCountSnapshot} spawn delete(s)");
+                ImGui.Text($"  {_commitSpawnDeleteCountSnapshot} removed spawn(s)");
             if (_commitSpawnInsertCountSnapshot > 0)
                 ImGui.Text($"  {_commitSpawnInsertCountSnapshot} new spawn(s)");
             if (_commitGridCountSnapshot > 0)
-                ImGui.Text($"  {_commitGridCountSnapshot} waypoint edit(s)");
+                ImGui.Text($"  {_commitGridCountSnapshot} moved or changed route point(s)");
             if (_commitGridInsertCountSnapshot > 0)
-                ImGui.Text($"  {_commitGridInsertCountSnapshot} waypoint add(s)");
+                ImGui.Text($"  {_commitGridInsertCountSnapshot} new route point(s)");
             if (_commitGridDeleteCountSnapshot > 0)
-                ImGui.Text($"  {_commitGridDeleteCountSnapshot} waypoint delete(s)");
+                ImGui.Text($"  {_commitGridDeleteCountSnapshot} removed route point(s)");
             if (_commitGridMetaCountSnapshot > 0)
-                ImGui.Text($"  {_commitGridMetaCountSnapshot} grid metadata edit(s)");
+                ImGui.Text($"  {_commitGridMetaCountSnapshot} route(s) that walk another way");
             if (_commitGridWholeInsertsSnapshot > 0)
-                ImGui.Text($"  {_commitGridWholeInsertsSnapshot} new grid(s)");
+                ImGui.Text($"  {_commitGridWholeInsertsSnapshot} new route(s)");
             if (_commitGridRewritesSnapshot > 0)
-                ImGui.Text($"  {_commitGridRewritesSnapshot} cleaned grid(s)");
+                ImGui.Text($"  {_commitGridRewritesSnapshot} fixed route(s)");
             if (_commitNpcCountSnapshot > 0)
-                ImGui.Text($"  {_commitNpcCountSnapshot} NPC edit(s)");
+                ImGui.Text($"  {_commitNpcCountSnapshot} changed NPC(s)");
             if (_commitNpcFactionEntryCountSnapshot > 0)
-                ImGui.Text($"  {_commitNpcFactionEntryCountSnapshot} faction-entry op(s)");
+                ImGui.Text($"  {_commitNpcFactionEntryCountSnapshot} faction change(s)");
             if (_commitLootTableEntryCountSnapshot > 0)
-                ImGui.Text($"  {_commitLootTableEntryCountSnapshot} loottable-entry op(s)");
+                ImGui.Text($"  {_commitLootTableEntryCountSnapshot} loot table change(s)");
             if (_commitLootDropEntryCountSnapshot > 0)
-                ImGui.Text($"  {_commitLootDropEntryCountSnapshot} lootdrop-entry op(s)");
+                ImGui.Text($"  {_commitLootDropEntryCountSnapshot} loot drop change(s)");
             if (_commitLootTableCountSnapshot > 0)
-                ImGui.Text($"  {_commitLootTableCountSnapshot} loottable header op(s)");
+                ImGui.Text($"  {_commitLootTableCountSnapshot} loot table setting(s)");
             if (_commitNpcFactionRowCountSnapshot > 0)
-                ImGui.Text($"  {_commitNpcFactionRowCountSnapshot} faction-set header op(s)");
+                ImGui.Text($"  {_commitNpcFactionRowCountSnapshot} faction set setting(s)");
             ImGui.Separator();
-            ImGui.Text($"Target: {db.Server}/{db.Database}");
+            ImGui.Text($"Database: {db.Database} on {db.Server}");
             if (_commitGridRewritesSnapshot > 0)
-                ImGui.Text("The old waypoints are saved to an undo file first.");
+                ImGui.Text("The old routes are kept in an undo file.");
             else
-                ImGui.Text("Runs as a single transaction — all-or-nothing.");
+                ImGui.Text("If something goes wrong, nothing is saved.");
             ImGui.Separator();
 
             var sz = new Vector2(140, 28);
-            if (ImGui.Button($"Commit###{Id}cdlgY", sz))
+            if (Look.MainButton($"Save###{Id}cdlgY", sz))
             {
                 _commitPhase = CommitPhase.Running;
                 _commitTask  = _view.Controller.CommitPendingChangesAsync();
@@ -887,11 +660,7 @@ namespace VisualEQ.Views
 
         void RenderCommitRunning()
         {
-            ImGui.Text("Committing to database…");
-            ImGui.Text($"  {_commitSpawnCountSnapshot} spawn move(s)");
-            if (_commitGridCountSnapshot > 0)
-                ImGui.Text($"  {_commitGridCountSnapshot} waypoint move(s)");
-            ImGui.Separator();
+            ImGui.Text("Saving...");
             ImGui.Text("Please wait.");
         }
 
@@ -900,14 +669,16 @@ namespace VisualEQ.Views
             var r = _commitResult;
             if (r != null && r.Success)
             {
-                ImGui.Text("Commit successful.");
+                ImGui.Text("Saved.", Look.Green);
                 ImGui.Separator();
-                ImGui.Text($"  {r.SpawnRowsWritten} spawn2 row(s) updated");
+                if (r.SpawnRowsWritten > 0)
+                    ImGui.Text($"  {r.SpawnRowsWritten} spawn2 row(s) updated");
                 if (r.SpawnDeletesWritten > 0)
                     ImGui.Text($"  {r.SpawnDeletesWritten} spawn2 row(s) deleted");
                 if (r.SpawnInsertsWritten > 0)
                     ImGui.Text($"  {r.SpawnInsertsWritten} spawn2 row(s) inserted (+ spawngroup + spawnentries)");
-                ImGui.Text($"  {r.GridRowsWritten} grid_entries row(s) updated");
+                if (r.GridRowsWritten > 0)
+                    ImGui.Text($"  {r.GridRowsWritten} grid_entries row(s) updated");
                 if (r.GridEntryInsertsWritten > 0)
                     ImGui.Text($"  {r.GridEntryInsertsWritten} grid_entries row(s) inserted");
                 if (r.GridEntryDeletesWritten > 0)
@@ -918,10 +689,11 @@ namespace VisualEQ.Views
                     ImGui.Text($"  {r.GridInsertsWritten} grid row(s) inserted");
                 if (r.GridRewritesWritten > 0)
                 {
-                    ImGui.Text($"  {r.GridRewritesWritten} grid(s) cleaned. '#repop' the zone to see it in game.");
+                    ImGui.Text($"  {r.GridRewritesWritten} route(s) fixed. '#repop' the zone to see it in game.");
                     ImGui.TextWrapped($"  Undo file: {r.UndoFile}");
                 }
-                ImGui.Text($"  {r.ZonePointRowsWritten} trilogy_zone_points row(s) updated");
+                if (r.ZonePointRowsWritten > 0)
+                    ImGui.Text($"  {r.ZonePointRowsWritten} trilogy_zone_points row(s) updated");
                 if (r.ZonePointInsertsWritten > 0)
                     ImGui.Text($"  {r.ZonePointInsertsWritten} trilogy_zone_points row(s) inserted");
                 if (r.ZonePointDeletesWritten > 0)
@@ -957,7 +729,7 @@ namespace VisualEQ.Views
                 if (r.SpawnEntryDeletes > 0)
                     ImGui.Text($"  {r.SpawnEntryDeletes} spawnentry row(s) deleted");
                 ImGui.Separator();
-                ImGui.Text("Buffer + undo history cleared.");
+                ImGui.Text("Undo starts fresh from here.");
                 var touchedZonePoints = r.ZonePointRowsWritten + r.ZonePointInsertsWritten + r.ZonePointDeletesWritten;
                 if (touchedZonePoints > 0)
                 {
@@ -967,11 +739,11 @@ namespace VisualEQ.Views
             }
             else
             {
-                ImGui.Text("Commit failed.", new Vector4(0.95f, 0.35f, 0.25f, 1f));
+                ImGui.Text("Not saved.", new Vector4(0.95f, 0.35f, 0.25f, 1f));
                 ImGui.Separator();
                 ImGui.TextWrapped(r?.Error ?? "Unknown error.");
                 ImGui.Separator();
-                ImGui.Text("Pending changes are preserved — try again after resolving.");
+                ImGui.Text("Your changes are still here. Try again once this is solved.");
             }
 
             if (ImGui.Button($"OK###{Id}cdlgOk", new Vector2(120, 28)))
@@ -980,27 +752,18 @@ namespace VisualEQ.Views
 
         void RenderDiscardConfirmDialog(Gui gui)
         {
-            const float dlgW = 460f;
-            const float dlgH = 170f;
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
+            ImGui.SetNextWindowPos(Screen(gui) / 2f, Condition.Always, new Vector2(0.5f, 0.5f));
+            ImGui.SetNextWindowSize(new Vector2(460, 0), Condition.Always);
+            ImGui.BeginWindow($"###{Id}DiscardDlg", Popup | WindowFlags.AlwaysAutoResize);
 
-            ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
-            ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.Always);
-
-            const WindowFlags flags = WindowFlags.NoTitleBar | WindowFlags.NoMove
-                                    | WindowFlags.NoResize   | WindowFlags.NoCollapse
-                                    | WindowFlags.NoSavedSettings;
-
-            ImGui.BeginWindow($"###{Id}DiscardDlg", flags);
-
-            ImGui.Text($"Discard {_discardConfirmSnapshot} pending change(s)?");
+            ImGui.Text($"Take back {Changes(_discardConfirmSnapshot)}?");
             ImGui.Separator();
-            ImGui.Text("All un-committed edits will be reverted.");
+            ImGui.Text("Everything goes back to what is saved in the database.");
             ImGui.Text("This cannot be undone.", new Vector4(0.95f, 0.35f, 0.25f, 1f));
             ImGui.Separator();
 
             var sz = new Vector2(140, 28);
-            if (ImGui.Button($"Discard###{Id}discY", sz))
+            if (ImGui.Button($"Take back all###{Id}discY", sz))
             {
                 _view.Controller.DiscardPendingBuffer();
                 _discardConfirmActive = false;
@@ -1014,24 +777,15 @@ namespace VisualEQ.Views
 
         void RenderF10WarningDialog(Gui gui)
         {
-            const float dlgW = 480f;
-            const float dlgH = 200f;
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
-
-            ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
-            ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.Always);
-
-            const WindowFlags flags = WindowFlags.NoTitleBar | WindowFlags.NoMove
-                                    | WindowFlags.NoResize   | WindowFlags.NoCollapse
-                                    | WindowFlags.NoSavedSettings;
-
-            ImGui.BeginWindow($"###{Id}F10Dlg", flags);
+            ImGui.SetNextWindowPos(Screen(gui) / 2f, Condition.Always, new Vector2(0.5f, 0.5f));
+            ImGui.SetNextWindowSize(new Vector2(480, 0), Condition.Always);
+            ImGui.BeginWindow($"###{Id}F10Dlg", Popup | WindowFlags.AlwaysAutoResize);
 
             var pending = _view.Controller.PendingBuffer?.TotalPending ?? 0;
-            ImGui.Text($"You have {pending} un-committed change(s).");
+            ImGui.Text($"{Changes(pending)} not saved.");
             ImGui.Separator();
-            ImGui.Text("Leaving the zone keeps changes on disk (auto-restore on next load).");
-            ImGui.Text("Commit first to write them to the database.");
+            ImGui.Text("You can leave: they are kept, and come back when you");
+            ImGui.Text("open this zone again. They are not in the game yet.");
             ImGui.Separator();
 
             var sz = new Vector2(130, 28);
@@ -1041,7 +795,7 @@ namespace VisualEQ.Views
                 _view.Controller.ClearCurrentZone();
             }
             ImGui.SameLine();
-            if (ImGui.Button($"Commit first###{Id}f10C", sz))
+            if (ImGui.Button($"Save first###{Id}f10C", sz))
             {
                 _view.ShowF10Warning = false;
                 BeginCommit();
@@ -1106,7 +860,7 @@ namespace VisualEQ.Views
             // out of the way once and have that stick for the rest of the session
             // (so a cross-reference workflow — pick, glance at sidebar, pick again
             // — doesn't fight repositioning every frame).
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
+            var pos = new Vector2((Screen(gui).X - dlgW) / 2, (Screen(gui).Y - dlgH) / 2);
             ImGui.SetNextWindowPos(pos, Condition.FirstUseEver, Vector2.Zero);
             ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.FirstUseEver);
 
@@ -1128,7 +882,7 @@ namespace VisualEQ.Views
                 {
                     // Selection cleared between opening the dialog and this frame.
                     // Bail rather than dispatch against a stale spawn ref.
-                    ImGui.Text("(target spawn no longer available — cancel and reselect)");
+                    ImGui.Text("(target spawn no longer available - cancel and reselect)");
                     if (ImGui.Button($"Cancel###{Id}npcXStale", new Vector2(140, 28)))
                         EndNpcPicker();
                     ImGui.EndWindow();
@@ -1139,7 +893,7 @@ namespace VisualEQ.Views
                 var groupId   = target.Record.Spawn.SpawnGroupId;
                 var entryCount = target.Record.Entries?.Count ?? 0;
                 ImGui.Text($"Add NPC to spawngroup '{groupName}' (id {groupId})");
-                ImGui.Text($"Currently has {entryCount} entr{(entryCount == 1 ? "y" : "ies")} — new NPC lands with weight 100.");
+                ImGui.Text($"Currently has {entryCount} entr{(entryCount == 1 ? "y" : "ies")} - new NPC lands with weight 100.");
             }
             else
             {
@@ -1151,7 +905,7 @@ namespace VisualEQ.Views
             }
             ImGui.Separator();
 
-            ImGui.Text("Filter (name substring):");
+            ImGui.Text("Search by name:");
             ImGui.InputText($"###{Id}npcF", _npcPickerFilterBuf, (uint)_npcPickerFilterBuf.Length, InputTextFlags.Default, null);
             var filter = ReadBuffer(_npcPickerFilterBuf).Trim();
 
@@ -1217,7 +971,7 @@ namespace VisualEQ.Views
             {
                 var n = _npcPickerResults[i];
                 var raceName = SpawnInfoLookups.RaceName(n.Race);
-                var label = $"{n.Name ?? "?"}  [L{n.Level}]  {raceName}  (id {n.Id})###{Id}npcRow{i}";
+                var label = $"{Pretty(n.Name)}  [L{n.Level}]  {raceName}  (id {n.Id})###{Id}npcRow{i}";
                 if (ImGui.Selectable(label, i == _npcPickerSelectedIdx))
                     _npcPickerSelectedIdx = i;
             }
@@ -1281,15 +1035,13 @@ namespace VisualEQ.Views
             if (!open) EndNpcPicker();
         }
 
-        // Full-screen orange rectangle drawn via ImGui's overlay draw list. Sits on top of
-        // both the 3D scene and every widget (including this sidebar), so the "you are in
-        // edit mode" signal is always visible.
-        static void DrawEditModeBorder(Gui gui)
+        // Orange frame around the zone while editing is on.
+        static void DrawEditModeBorder(Vector2 viewMin, Vector2 viewMax)
         {
             var dl = ImGui.GetOverlayDrawList();
-            const float thickness = 4f;
-            var min = new Vector2(thickness / 2f, thickness / 2f);
-            var max = new Vector2(gui.Dimensions.X - thickness / 2f, gui.Dimensions.Y - thickness / 2f);
+            const float thickness = 3f;
+            var min = viewMin + new Vector2(thickness / 2f);
+            var max = viewMax - new Vector2(thickness / 2f);
             // ABGR packing: 0xAABBGGRR. Orange = (255,152,38,255) → 0xFF2698FF.
             const uint orange = 0xFF2698FFu;
             dl.AddRect(min, max, orange, 0f, 0, thickness);
@@ -1314,7 +1066,7 @@ namespace VisualEQ.Views
         const int   NameplateMaxStacked    = 4;   // chips per shared spot before "+N more"
         const float NameplateHeadGap       = 0.5f; // world units between mesh top and chip
 
-        static void DrawNameplates(Gui gui, Controller ctrl, float sidebarWidth)
+        static void DrawNameplates(Gui gui, Controller ctrl, Vector2 viewMin, Vector2 viewMax)
         {
             if (ctrl?.SpawnManager == null) return;
             var spawns = ctrl.SpawnManager.SpawnPoints;
@@ -1343,8 +1095,8 @@ namespace VisualEQ.Views
             // overprinting each other. Some stacks hold dozens of rows, hence the cap.
             var piles = new Dictionary<Vector3, (float X, float Top, int Count)>();
 
-            // The overlay list draws above every window; keep plates off the sidebar.
-            dl.PushClipRect(new Vector2(sidebarWidth, 0f), new Vector2(screenW, screenH), false);
+            // The overlay list draws above every window; keep plates off the panels.
+            dl.PushClipRect(viewMin, viewMax, false);
 
             foreach (var sp in spawns)
             {
@@ -1451,414 +1203,6 @@ namespace VisualEQ.Views
             return hit.HasValue && (hit.Value.Item2 - eye).Length() + slack < dist;
         }
 
-        // Always-visible edit-mode indicator at the top of the sidebar. Colored text +
-        // toggle button. Also the anchor for future pending-change counts.
-        void RenderModeBanner()
-        {
-            var ctrl = _view.Controller;
-            var editing = ctrl.EditModeEnabled;
-
-            if (editing)
-            {
-                // Orange banner + label. Colored via Vector4 overload of ImGui.Text.
-                ImGui.Text("EDIT MODE — changes are staged", new Vector4(1f, 0.6f, 0.15f, 1f));
-            }
-            else
-            {
-                ImGui.Text("READ-ONLY (press E or click below to edit)", new Vector4(0.6f, 0.85f, 0.6f, 1f));
-            }
-
-            var btnLabel = editing
-                ? $"Exit edit mode###{Id}editOff"
-                : $"Enter edit mode###{Id}editOn";
-            if (ImGui.Button(btnLabel, new Vector2(200, 24)))
-                ctrl.EditModeEnabled = !editing;
-
-            ImGui.Separator();
-        }
-
-        void RenderSectionById(string id, int index)
-        {
-            switch (id)
-            {
-                case SectionStatus:       RenderStatusSection(index); break;
-                case SectionPending:      RenderPendingChangesSection(index); break;
-                case SectionSpawnInfo:    RenderSpawnInfoSection(index); break;
-                case SectionWaypointInfo: RenderWaypointInfoSection(index); break;
-                case SectionSpawnList:    RenderSpawnListSection(index); break;
-                case SectionGridList:     RenderGridListSection(index); break;
-                case SectionGridHealth:   RenderGridHealthSection(index); break;
-                case SectionZonePoints:   RenderZonePointsSection(index); break;
-                case SectionTeleport:     RenderTeleportSection(index); break;
-                case SectionModelEditor:  RenderModelEditorSection(index); break;
-                case SectionNpcDetails:   RenderNpcDetailsSection(index); break;
-            }
-        }
-
-        // Small ^/v buttons rendered on the same line as the section's CollapsingHeader.
-        // Returns after emitting SameLine so the header follows on the same row.
-        void RenderReorderHandles(int index, string idSuffix)
-        {
-            var btn = new Vector2(22, 20);
-            bool canUp = index > 0;
-            bool canDown = index < _order.Count - 1;
-
-            // ImGui.SmallButton doesn't take a size — use Button with a small vector for
-            // consistent height regardless of font metrics.
-            if (!canUp) ImGui.PushStyleColor(ColorTarget.Text, new Vector4(0.4f, 0.4f, 0.4f, 1f));
-            if (ImGui.Button($"^###{Id}{idSuffix}up", btn) && canUp)
-                MoveSection(index, index - 1);
-            if (!canUp) ImGui.PopStyleColor();
-
-            ImGui.SameLine();
-            if (!canDown) ImGui.PushStyleColor(ColorTarget.Text, new Vector4(0.4f, 0.4f, 0.4f, 1f));
-            if (ImGui.Button($"v###{Id}{idSuffix}dn", btn) && canDown)
-                MoveSection(index, index + 1);
-            if (!canDown) ImGui.PopStyleColor();
-
-            ImGui.SameLine();
-        }
-
-        void MoveSection(int from, int to)
-        {
-            var id = _order[from];
-            _order.RemoveAt(from);
-            _order.Insert(to, id);
-
-            _view.Controller.Settings.SidebarSectionOrder = new List<string>(_order);
-            SettingsManager.Save(_view.Controller.Settings);
-        }
-
-        // Called from SidebarView.Update — flushes width to settings once the user stops
-        // resizing (debounced). Avoids hammering settings.json every frame during a drag.
-        internal void MaybeFlushSettings()
-        {
-            if (!_widthDirty) return;
-            if (FrameTime - _widthDirtyAt < WidthSaveDebounceSec) return;
-
-            _view.Controller.Settings.SidebarWidth = _width;
-            SettingsManager.Save(_view.Controller.Settings);
-            _widthDirty = false;
-        }
-
-        void RenderStatusSection(int index)
-        {
-            RenderReorderHandles(index, "s");
-            if (!ImGui.CollapsingHeader($"Status###{Id}s", 0))
-                return;
-
-            var ctrl = _view.Controller;
-            ImGui.Text($"Zone: {ctrl.CurrentZoneName ?? "(none)"}");
-            // Camera.Position is scene-space (X/Y swapped). Un-swap for DB / /loc parity.
-            var pos = Camera.Position;
-            ImGui.Text($"Position: X={pos.Y:F1}  Y={pos.X:F1}  Z={pos.Z:F1}");
-            ImGui.Text($"FPS: {ctrl.Engine.FPS:F0}");
-            ImGui.Text(ctrl.DbFactory != null
-                ? $"DB: Connected ({ctrl.Settings.Database.Server}/{ctrl.Settings.Database.Database})"
-                : "DB: Not connected");
-            ImGui.Text($"Spawns: {ctrl.SpawnManager.SpawnPoints.Count}" +
-                (ctrl.SpawnManager.DirtyCount > 0 ? $"  [{ctrl.SpawnManager.DirtyCount} unsaved]" : ""));
-        }
-
-        void RenderTeleportSection(int index)
-        {
-            RenderReorderHandles(index, "t");
-            if (!ImGui.CollapsingHeader($"Teleport###{Id}t", 0))
-                return;
-
-            ImGui.Text("Coords (X Y Z, in-game /loc):");
-            // EnterReturnsTrue makes the widget return true only on Enter — the
-            // per-frame change flood is ignored, so the button and Enter share
-            // one submit path. NoScrollbar keeps the row single-line.
-            bool enterPressed = ImGui.InputText(
-                $"###{Id}tCoords",
-                _teleportInputBuf,
-                (uint)_teleportInputBuf.Length,
-                InputTextFlags.EnterReturnsTrue,
-                null);
-
-            ImGui.SameLine();
-            bool buttonPressed = ImGui.Button($"Teleport###{Id}tGo", new Vector2(90, 0));
-
-            if (enterPressed || buttonPressed)
-            {
-                var text = System.Text.Encoding.UTF8.GetString(_teleportInputBuf).TrimEnd('\0').Trim();
-                if (SidebarView.TryParseCoords(text, out var dbX, out var dbY, out var dbZ))
-                {
-                    _view.TeleportToCoords(dbX, dbY, dbZ);
-                    _teleportError = null;
-                }
-                else
-                {
-                    _teleportError = "Expected: X Y Z  (or X,Y,Z / X, Y, Z)";
-                }
-            }
-
-            if (_teleportError != null)
-                ImGui.Text(_teleportError);
-
-            // Camera.Position is scene-space (X/Y swapped). Un-swap for DB / /loc parity.
-            var tpPos = Camera.Position;
-            ImGui.Text($"Current position:\nX={tpPos.Y:F1}  Y={tpPos.X:F1}  Z={tpPos.Z:F1}");
-            if (_view.StatusMessage != "")
-                ImGui.Text(_view.StatusMessage);
-        }
-
-        void RenderSpawnInfoSection(int index)
-        {
-            RenderReorderHandles(index, "si");
-            if (!ImGui.CollapsingHeader($"Spawn Info###{Id}si", 0))
-                return;
-
-            var sp = _view.SelectedSpawn;
-            if (sp == null)
-            {
-                ImGui.Text("Click a spawn to view its DB details.");
-                return;
-            }
-
-            var record = sp.Record;
-            // "Primary" is now the focused entry — the one the user has cycled onto (see
-            // RenderSpawnEntryCyclerBlock). Defaults to the highest-Chance entry at load,
-            // matching legacy behaviour when the user hasn't touched the cycler.
-            var primary = sp.FocusedEntry;
-            var npc = primary?.Npc;
-
-            if (npc != null)
-            {
-                ImGui.Text($"{npc.Name ?? "?"}");
-                if (!string.IsNullOrEmpty(npc.LastName))
-                    ImGui.Text($"  \"{npc.LastName}\"");
-                ImGui.Separator();
-
-                ImGui.Text($"Level: {npc.Level}");
-                ImGui.Text($"Race: {SpawnInfoLookups.RaceName(npc.Race)} ({npc.Race})");
-                ImGui.Text($"Class: {SpawnInfoLookups.ClassName(npc.Class)} ({npc.Class})");
-                ImGui.Text($"Body: {SpawnInfoLookups.BodyTypeName(npc.BodyType)} ({npc.BodyType})");
-                ImGui.Text($"Gender: {SpawnInfoLookups.GenderName(npc.Gender)}");
-                ImGui.Text($"Size: {npc.Size:F2}");
-                ImGui.Text($"Textures: body={npc.Texture}, helm={npc.HelmTexture}, face={npc.Face}");
-                ImGui.Text($"NPC id: {npc.Id}");
-                ImGui.Separator();
-            }
-            else
-            {
-                ImGui.Text("(no primary NPC in spawngroup)");
-                ImGui.Separator();
-            }
-
-            // Spawn2 row info. Position / heading show the CURRENT in-scene state, not the
-            // DB baseline, so drag + rotate feedback is visible here too.
-            var modelPos = sp.Model.Position;
-            // Scene → DB coord swap for display purposes.
-            var displayX = modelPos.Y;
-            var displayY = modelPos.X;
-            var displayZ = modelPos.Z;
-
-            ImGui.Text($"Spawn id: {record.Spawn.Id}");
-            ImGui.Text($"Group: {record.Spawn.SpawnGroupName} (id {record.Spawn.SpawnGroupId})");
-            ImGui.Text($"Respawn: {record.Spawn.RespawnTime}s ± {record.Spawn.Variance}s");
-
-            if (_view.Controller.EditModeEnabled)
-                RenderSpawnPositionFields(sp);
-            else
-                ImGui.Text($"Pos: X={displayX:F1} Y={displayY:F1} Z={displayZ:F1}");
-
-            ImGui.Text($"Heading: {sp.CurrentHeading:F0}");
-            if (_view.Controller.EditModeEnabled)
-                RenderSpawnPathGridPicker(sp);
-            else if (record.Spawn.PathGrid > 0)
-                ImGui.Text($"Path grid: {record.Spawn.PathGrid} ({record.Waypoints.Count} waypoints)");
-            if (record.Spawn.PathGrid > 0 && _view.Controller.SelectedGridId == null && _view.Controller.PathNote != null)
-                ImGui.TextWrapped(_view.Controller.PathNote);
-
-            if (sp.IsPlaceholder)
-                ImGui.Text("(placeholder model)");
-            if (sp.IsDirty)
-                ImGui.Text("(unsaved changes)");
-
-            // Delete affordance — two-click confirm to prevent misclicks. Mirrors the
-            // zone-point Delete flow. Only visible in edit mode; the Delete key hotkey
-            // fires the same action.
-            if (_view.Controller.EditModeEnabled)
-            {
-                var spawnId = record.Spawn.Id;
-                if (_spDeleteArmedForId == spawnId &&
-                    (FrameTime - _spDeleteArmedAt) < DeleteConfirmSeconds)
-                {
-                    if (ImGui.Button($"Confirm delete###{Id}spDelC", new Vector2(160, 24)))
-                    {
-                        _view.Controller.DeleteSelectedSpawn();
-                        _spDeleteArmedForId = 0;
-                    }
-                    ImGui.SameLine();
-                    if (ImGui.Button($"Cancel###{Id}spDelX", new Vector2(90, 24)))
-                        _spDeleteArmedForId = 0;
-                }
-                else
-                {
-                    if (ImGui.Button($"Delete this spawn###{Id}spDel", new Vector2(180, 24)))
-                    {
-                        _spDeleteArmedForId = spawnId;
-                        _spDeleteArmedAt    = FrameTime;
-                    }
-                }
-
-                // Duplicate — no confirm gate (it's non-destructive; you can Ctrl+Z or
-                // Discard). Ctrl+D hotkey fires the same action. New spawn is created at
-                // the camera-anchor ground point with a cloned spawngroup + spawnentries.
-                ImGui.SameLine();
-                if (ImGui.Button($"Duplicate (Ctrl+D)###{Id}spDup", new Vector2(180, 24)))
-                    _view.Controller.DuplicateSelectedSpawn();
-            }
-
-            if (_view.Controller.EditModeEnabled)
-                RenderHeadingSlider(sp);
-
-            if (_view.Controller.EditModeEnabled)
-                RenderSpawnSnapToWater(sp);
-
-            // Other entries in the spawngroup, if any. Rendered as an interactive cycler:
-            // prev/next buttons step through Entries in list order; each row is a
-            // Selectable that focuses that entry when clicked. Focusing an entry swaps
-            // the in-scene AniModel to that entry's race/gender/textures and points the
-            // NPC editor at that npc_types row, so a low-Chance sibling (e.g. the 25%
-            // shadowknight in a 4-way befallen spawngroup) becomes visible and editable.
-            RenderSpawnEntryCyclerBlock(sp);
-
-            // Stacked spawn2 rows at the same DB coord — EQEmu respawn-rotation encoding.
-            // In-game only one of these is alive at a time; VisualEQ visualises all of
-            // them so they z-fight into a smear. The cycler lets the user step through
-            // stacked siblings without a 3D click.
-            RenderStackedSpawnsBlock(sp);
-        }
-
-        void RenderStackedSpawnsBlock(SpawnPoint sp)
-        {
-            if (sp.StackSiblings == null || sp.StackSiblings.Count <= 1) return;
-
-            ImGui.Separator();
-            var idx = 0;
-            for (int i = 0; i < sp.StackSiblings.Count; i++)
-                if (sp.StackSiblings[i] == sp) { idx = i; break; }
-
-            ImGui.Text($"Stacked at same coord: {idx + 1} of {sp.StackSiblings.Count} spawn2 rows");
-            ImGui.Text("(server rotates on respawn — only one is alive at a time)");
-
-            var prev = sp.StackSiblings[(idx - 1 + sp.StackSiblings.Count) % sp.StackSiblings.Count];
-            var next = sp.StackSiblings[(idx + 1) % sp.StackSiblings.Count];
-
-            if (ImGui.Button($"< prev in stack###{Id}spStackPrev", new Vector2(140, 22)))
-                _view.Controller.SpawnManager.Select(prev.Model);
-            ImGui.SameLine();
-            if (ImGui.Button($"next in stack >###{Id}spStackNext", new Vector2(140, 22)))
-                _view.Controller.SpawnManager.Select(next.Model);
-
-            ImGui.Text("Stack members:");
-            foreach (var member in sp.StackSiblings)
-            {
-                var memberNpc = member.FocusedNpc;
-                var mName = memberNpc?.Name ?? "?";
-                var mRace = memberNpc?.Race.ToString() ?? "?";
-                var marker = member == sp ? ">" : " ";
-                ImGui.Text($"{marker} #{member.Record.Spawn.Id} {mName} (race {mRace})");
-            }
-        }
-
-        // Spawngroup entry cycler + composer. Two rendering modes:
-        //   View mode  — original cycler UI (only shown when count > 1): sum + focus
-        //     header, prev/next buttons, and a click-to-focus list ordered by chance.
-        //   Edit mode  — full composer (v14). Always rendered so the "+ Add NPC"
-        //     affordance is reachable even for 1-entry spawngroups. Each row exposes
-        //     an inline weight input and a delete X with two-click confirm.
-        //
-        // Server semantics: spawnentry.chance is a relative WEIGHT (spawngroup.cpp:
-        // totalchance = sum(chance); roll = random.Int(0, totalchance-1)). "50/50"
-        // and "1/1" produce the same 50/50 split — the sidebar surfaces the sum and
-        // an effective % so users can reason about picks correctly.
-        void RenderSpawnEntryCyclerBlock(SpawnPoint sp)
-        {
-            var entries = sp.Record?.Entries;
-            if (entries == null) return;
-
-            var editing = _view.Controller.EditModeEnabled;
-            if (entries.Count <= 1 && !editing) return;
-
-            ImGui.Separator();
-            var focusIdx = sp.FocusedEntryIndex;
-            if (focusIdx < 0 || focusIdx >= entries.Count) focusIdx = 0;
-
-            var totalWeight = 0;
-            for (int i = 0; i < entries.Count; i++)
-                totalWeight += entries[i]?.Entry?.Chance ?? 0;
-
-            if (entries.Count > 1)
-            {
-                var focused = entries[focusIdx];
-                var fNpc = focused?.Npc;
-                var fName = fNpc?.Name ?? "?";
-                var fChance = focused?.Entry?.Chance ?? 0;
-                var fPct = totalWeight > 0 ? (fChance * 100.0f / totalWeight) : 0f;
-                ImGui.Text($"Spawngroup: {entries.Count} NPCs — server picks one per spawn (weight sum: {totalWeight})");
-                ImGui.Text($"Focused: {fName} (weight {fChance} = {fPct:F0}%) — {focusIdx + 1} of {entries.Count}");
-
-                var prevIdx = (focusIdx - 1 + entries.Count) % entries.Count;
-                var nextIdx = (focusIdx + 1) % entries.Count;
-                if (ImGui.Button($"< prev variant###{Id}spEntPrev", new Vector2(140, 22)))
-                    SetSpawnFocus(sp, prevIdx);
-                ImGui.SameLine();
-                if (ImGui.Button($"next variant >###{Id}spEntNext", new Vector2(140, 22)))
-                    SetSpawnFocus(sp, nextIdx);
-            }
-            else if (editing)
-            {
-                var only = entries[0];
-                var oName = only?.Npc?.Name ?? "?";
-                var oChance = only?.Entry?.Chance ?? 0;
-                ImGui.Text($"Spawngroup: 1 NPC — {oName} (weight {oChance})");
-            }
-
-            if (editing)
-            {
-                // List order preserved in edit mode so a chance input's DragFloat ID stays
-                // stable across frames (sorting on-the-fly would remap ids under an active
-                // drag and lose focus). Sum + effective % gives the same at-a-glance ranking.
-                ImGui.Text("Variants (weight → effective % of picks):");
-                for (int i = 0; i < entries.Count; i++)
-                {
-                    var e = entries[i];
-                    if (e?.Entry == null) continue;
-                    RenderSpawnEntryEditableRow(sp, e, i, totalWeight, focusIdx);
-                }
-
-                ImGui.Separator();
-                if (ImGui.Button($"+ Add NPC to spawngroup###{Id}spEntAdd", new Vector2(240, 24)))
-                    BeginNpcPickerForAddToSpawngroup(sp);
-            }
-            else
-            {
-                ImGui.Text("Variants (click to focus):");
-                var ordered = entries
-                    .Select((e, i) => new { E = e, Idx = i })
-                    .OrderByDescending(x => x.E?.Entry?.Chance ?? 0)
-                    .ToList();
-                foreach (var row in ordered)
-                {
-                    var e = row.E;
-                    var eNpc = e?.Npc;
-                    var name = eNpc?.Name ?? "?";
-                    var race = eNpc?.Race.ToString() ?? "?";
-                    var lvl  = eNpc?.Level.ToString() ?? "?";
-                    var chance = e?.Entry?.Chance ?? 0;
-                    var pct = totalWeight > 0 ? (chance * 100.0f / totalWeight) : 0f;
-                    var marker = row.Idx == focusIdx ? ">" : " ";
-                    var label = $"{marker} {chance,3} ({pct,3:F0}%)  {name} (race {race}, lvl {lvl})###{Id}spEnt{row.Idx}";
-                    if (ImGui.Selectable(label, row.Idx == focusIdx))
-                        SetSpawnFocus(sp, row.Idx);
-                }
-            }
-        }
-
         // One editable row inside the composer. Fixed-width Selectable on the left so
         // subsequent SameLine widgets (chance drag, delete X) don't get eaten by
         // Selectable's row-span behavior.
@@ -1907,7 +1251,7 @@ namespace VisualEQ.Views
             if (_spawnEntryDeleteArmedKey == armKey &&
                 (FrameTime - _spawnEntryDeleteArmedAt) < DeleteConfirmSeconds)
             {
-                if (ImGui.Button($"confirm###{Id}spEntDelC{idx}", new Vector2(64, 20)))
+                if (ImGui.Button($"sure?###{Id}spEntDelC{idx}", new Vector2(64, 20)))
                 {
                     if (!isLastEntry)
                     {
@@ -1924,7 +1268,7 @@ namespace VisualEQ.Views
                 {
                     if (isLastEntry)
                     {
-                        _view.StatusMessage = "Can't remove the last NPC — a spawngroup needs at least one entry.";
+                        _view.StatusMessage = "You can't remove the last NPC of a spawn. Delete the spawn instead.";
                         _view.MessageTimer = 3f;
                     }
                     else
@@ -2019,113 +1363,6 @@ namespace VisualEQ.Views
             _view.Controller.RefreshSpawnFocus(sp);
         }
 
-        // Selected-waypoint inspector. Renders the grid_entries row for the waypoint
-        // currently owned by Engine.WaypointEditor, plus the parent grid metadata
-        // (grid.type / grid.type2) and add/delete controls. When edit mode is off,
-        // fields render as read-only text.
-        void RenderWaypointInfoSection(int index)
-        {
-            RenderReorderHandles(index, "wi");
-            // Closed by default — only relevant when a waypoint is picked; keeps
-            // the sidebar quiet during normal spawn editing. User expands as needed;
-            // ImGui remembers the toggle for the session (NoSavedSettings scopes to
-            // the outer window, not per-header state).
-            if (!ImGui.CollapsingHeader($"Waypoint Info###{Id}wi", 0))
-                return;
-
-            var ctrl = _view.Controller;
-            var handle = ctrl.Engine.WaypointEditor.Selected;
-            if (!handle.HasValue)
-            {
-                ImGui.Text("Click a waypoint crosshair to view its DB details.");
-                return;
-            }
-
-            var gridId = handle.Value.GridId;
-            var number = handle.Value.Number;
-            var wp = VisualEQ.EditSystem.GridActionHelpers.FindWaypoint(ctrl, gridId, number);
-            if (wp == null)
-            {
-                ImGui.Text($"Waypoint (grid {gridId}, #{number}) no longer in scene.");
-                return;
-            }
-
-            // Which grid does this waypoint belong to? Look up via any spawn referencing
-            // it — zoneId comes from the grid row itself. Orphan grids don't have any
-            // referencing spawn, so fall back to the zone-wide list before giving up.
-            var parentGrid = ctrl.SpawnManager.SpawnPoints
-                .Select(sp => sp.Record.Grid)
-                .FirstOrDefault(g => g != null && g.Id == gridId);
-            if (parentGrid == null)
-            {
-                parentGrid = ctrl.ZoneGrids
-                    .Select(zg => zg.Grid)
-                    .FirstOrDefault(g => g != null && g.Id == gridId);
-            }
-            int zoneId = parentGrid?.ZoneId ?? 0;
-
-            var editable = ctrl.EditModeEnabled;
-            var buffer = ctrl.PendingBuffer;
-            var key = VisualEQ.EditSystem.EditBuffer.GridEntryKey(gridId, number);
-            var isPendingInsert = buffer != null && buffer.GridEntryInserts.ContainsKey(key);
-            var isDirty         = buffer != null && (buffer.GridEntries.ContainsKey(key) || isPendingInsert);
-
-            var dirtySuffix = isPendingInsert ? " [NEW]" : (isDirty ? " *" : "");
-            ImGui.Text($"Grid {gridId}  waypoint #{number}{dirtySuffix}");
-            ImGui.Text($"  (drag in world for X/Y/Z, or type values below)");
-
-            ImGui.Separator();
-            ImGui.Text("Position (DB axes)");
-            // 3-in-a-row X/Y/Z — same 70px cell as the spawn position field.
-            // In read-only mode RenderWpFloatField emits a plain Text row; the
-            // width push is a no-op there (Text ignores item-width) but the
-            // SameLine still packs the three coord strings onto one line, which
-            // is even more compact than the edit view.
-            const float WpPosInput = 70f;
-            NsimGui.CimguiRaw.igPushItemWidth(WpPosInput);
-            RenderWpFloatField(gridId, number, VisualEQ.EditSystem.GridEntryFieldEditAction.Field.X,
-                "x", () => wp.X, v => wp.X = v, editable);
-            NsimGui.CimguiRaw.igPopItemWidth();
-            ImGui.SameLine();
-            NsimGui.CimguiRaw.igPushItemWidth(WpPosInput);
-            RenderWpFloatField(gridId, number, VisualEQ.EditSystem.GridEntryFieldEditAction.Field.Y,
-                "y", () => wp.Y, v => wp.Y = v, editable);
-            NsimGui.CimguiRaw.igPopItemWidth();
-            ImGui.SameLine();
-            NsimGui.CimguiRaw.igPushItemWidth(WpPosInput);
-            RenderWpFloatField(gridId, number, VisualEQ.EditSystem.GridEntryFieldEditAction.Field.Z,
-                "z", () => wp.Z, v => wp.Z = v, editable);
-            NsimGui.CimguiRaw.igPopItemWidth();
-
-            ImGui.Separator();
-            ImGui.Text("Facing");
-            RenderWpHeading(gridId, number, wp, editable);
-
-            ImGui.Separator();
-            ImGui.Text("Timing");
-            RenderWpIntField(gridId, number, VisualEQ.EditSystem.GridEntryFieldEditAction.Field.Pause,
-                "pause (s)", () => wp.Pause, v => wp.Pause = v, editable);
-
-            ImGui.Separator();
-            RenderWpCenterpointCheckbox(gridId, number, wp, editable);
-
-            if (parentGrid != null)
-            {
-                ImGui.Separator();
-                ImGui.Text($"Grid {gridId} metadata");
-                RenderGridTypeCombo(parentGrid, editable);
-                RenderGridType2Combo(parentGrid, editable);
-            }
-
-            if (editable)
-            {
-                RenderWaypointSnapToWater(gridId, number, wp);
-                ImGui.Separator();
-                RenderWaypointAddButton(gridId, zoneId, wp);
-                RenderWaypointDeleteButton(gridId, zoneId, number, wp, isPendingInsert);
-            }
-        }
-
         // Snap-Z-to-water for waypoints. Waypoint fields are DB coords, but the region
         // query expects SCENE coords — so pass (wp.Y, wp.X) as the query XY (same swap
         // spawn instances use at load: Vector3(spawn.Y, spawn.X, spawn.Z)). Same
@@ -2144,12 +1381,11 @@ namespace VisualEQ.Views
             var qy = wp.X;
 
             ImGui.Separator();
-            ImGui.Text($"Snap to water  (this zone has {waterCount} water region(s))");
-            ImGui.Text($"Waypoint DB XY = ({wp.X:F1}, {wp.Y:F1})");
+            ImGui.Text($"Snap to water ({waterCount} water areas in this zone)");
 
             if (waterCount == 0)
             {
-                ImGui.Text("This zone has no water — re-convert to detect any.");
+                ImGui.Text("This zone has no water.");
                 return;
             }
 
@@ -2157,14 +1393,14 @@ namespace VisualEQ.Views
             float surfaceZ;
             if (engine.TryGetLiquidSurfaceZAt(qx, qy, VisualEQ.Engine.LiquidRegion.KindWater, out surfaceZ))
             {
-                label = $"Snap Z to water (surface Z = {surfaceZ:F1})";
+                label = $"To the water surface (Z {surfaceZ:F1})";
                 ImGui.Text($"Over water. Current Z = {wp.Z:F1}");
             }
             else if (engine.TryGetNearestLiquidSurfaceZ(qx, qy, VisualEQ.Engine.LiquidRegion.KindWater,
                 out surfaceZ, out var nearestName, out var dist))
             {
-                label = $"Snap Z to nearest water plane (surface Z = {surfaceZ:F1})";
-                ImGui.Text($"Outside water AABB — nearest region '{nearestName}' (~{dist:F0} units away)");
+                label = $"To the nearest water surface (Z {surfaceZ:F1})";
+                ImGui.Text($"Not over water. The nearest, '{nearestName}', is about {dist:F0} units away.");
                 ImGui.Text($"Current Z = {wp.Z:F1}");
             }
             else
@@ -2180,7 +1416,7 @@ namespace VisualEQ.Views
                         VisualEQ.EditSystem.GridEntryFieldEditAction.Field.Z,
                         wp.Z, surfaceZ));
             }
-            ImGui.Text("Tip: hold Ctrl while dragging to keep custom Z (below surface, etc.)");
+            ImGui.Text("Hold Ctrl while dragging to keep the height.");
         }
 
         void RenderWpFloatField(int gridId, int number,
@@ -2214,13 +1450,13 @@ namespace VisualEQ.Views
             if (!editable)
             {
                 ImGui.Text(noRotation
-                    ? "  heading = -1 (no rotation on arrival)"
-                    : $"  heading = {current:F2}");
+                    ? "  Keeps the way it was facing"
+                    : $"  Facing: {current:F0}");
                 return;
             }
 
             var boxVal = noRotation;
-            if (ImGui.Checkbox($"No rotation on arrival###{Id}wpNoRot{gridId}_{number}", ref boxVal)
+            if (ImGui.Checkbox($"Keep the way it was facing###{Id}wpNoRot{gridId}_{number}", ref boxVal)
                 && boxVal != noRotation)
             {
                 // Checked: set sentinel. Unchecked: seed a valid heading (0 = due north).
@@ -2237,7 +1473,6 @@ namespace VisualEQ.Views
 
             if (noRotation)
             {
-                ImGui.Text("  (mob keeps its incoming facing at this waypoint)");
                 return;
             }
 
@@ -2245,7 +1480,7 @@ namespace VisualEQ.Views
             // with a different convention) render with a warning and clamp on interaction.
             RenderWpBoundedFloatField(gridId, number,
                 VisualEQ.EditSystem.GridEntryFieldEditAction.Field.Heading,
-                "heading (0–511)", 0f, 511f, () => wp.Heading, v => wp.Heading = v, editable);
+                "facing", 0f, 511f, () => wp.Heading, v => wp.Heading = v, editable);
         }
 
         // SliderFloat variant for fields with a fixed range (currently just heading, 0-511).
@@ -2268,7 +1503,7 @@ namespace VisualEQ.Views
             // conventions, hand-authored SQL). Show them as-is via the label but clamp the
             // slider input so the widget is safe to interact with.
             if (val < min || val > max)
-                ImGui.Text($"  (current DB value {current:F2} is outside slider range — save will clamp)");
+                ImGui.Text($"  (current DB value {current:F2} is outside slider range - save will clamp)");
             var clamped = Math.Max(min, Math.Min(max, val));
             var changed = ImGui.SliderFloat($"{label}###{Id}wpS{gridId}_{number}_{(int)which}",
                 ref clamped, min, max, "%.0f", 1f);
@@ -2304,11 +1539,11 @@ namespace VisualEQ.Views
             var current = wp.Centerpoint;
             if (!editable)
             {
-                ImGui.Text($"  centerpoint = {(current != 0 ? "true" : "false")}");
+                ImGui.Text($"  Center point of the route: {(current != 0 ? "yes" : "no")}");
                 return;
             }
             var val = current != 0;
-            if (ImGui.Checkbox($"centerpoint###{Id}wpCP{gridId}_{number}", ref val))
+            if (ImGui.Checkbox($"Center point of the route###{Id}wpCP{gridId}_{number}", ref val))
             {
                 byte before = current;
                 byte after  = (byte)(val ? 1 : 0);
@@ -2338,11 +1573,11 @@ namespace VisualEQ.Views
             var name = current >= 0 && current < GridTypeLabels.Length ? GridTypeLabels[current] : "?";
             if (!editable)
             {
-                ImGui.Text($"  type = {name} ({current})");
+                ImGui.Text($"  Walks: {name} ({current})");
                 return;
             }
 
-            ImGui.Text("type (wander behavior)");
+            ImGui.Text("How it walks (type)");
             // Clamp to valid Combo range so legacy out-of-list values don't crash the widget.
             var refIdx = Math.Max(0, Math.Min(GridTypeLabels.Length - 1, current));
             if (ImGui.Combo($"###{Id}gT{grid.Id}", ref refIdx, GridTypeLabels) && refIdx != current)
@@ -2361,11 +1596,11 @@ namespace VisualEQ.Views
             var name = current >= 0 && current < GridType2Labels.Length ? GridType2Labels[current] : "?";
             if (!editable)
             {
-                ImGui.Text($"  type2 = {name} ({current})");
+                ImGui.Text($"  Stops: {name} ({current})");
                 return;
             }
 
-            ImGui.Text("type2 (pause behavior)");
+            ImGui.Text("How long it stops (type2)");
             var refIdx = Math.Max(0, Math.Min(GridType2Labels.Length - 1, current));
             if (ImGui.Combo($"###{Id}gT2{grid.Id}", ref refIdx, GridType2Labels) && refIdx != current)
             {
@@ -2381,7 +1616,7 @@ namespace VisualEQ.Views
         // grid, seeded from the currently-selected waypoint's coordinates + heading + pause.
         void RenderWaypointAddButton(int gridId, int zoneId, VisualEQ.Database.Models.GridEntry seed)
         {
-            if (ImGui.Button($"Add next waypoint###{Id}wpAdd{gridId}", new Vector2(200, 24)))
+            if (ImGui.Button($"Add a point after the last###{Id}wpAdd{gridId}", new Vector2(200, 24)))
             {
                 var ctrl = _view.Controller;
                 int maxNumber = 0;
@@ -2401,37 +1636,6 @@ namespace VisualEQ.Views
                     gridId, zoneId, newNumber,
                     seed.X, seed.Y, seed.Z, seed.Heading, seed.Pause, seed.Centerpoint);
                 ctrl.RecordAction(action);
-            }
-        }
-
-        // Delete affordance — two-click confirm. Uses the composite key so the arm persists
-        // even if the user briefly clicks elsewhere between click 1 and click 2.
-        void RenderWaypointDeleteButton(int gridId, int zoneId, int number,
-            VisualEQ.Database.Models.GridEntry snapshot, bool isPendingInsert)
-        {
-            var key = VisualEQ.EditSystem.EditBuffer.GridEntryKey(gridId, number);
-            var armed = _wpDeleteArmedForKey == key && (FrameTime - _wpDeleteArmedAt) < DeleteConfirmSeconds;
-
-            if (armed)
-            {
-                if (ImGui.Button($"Confirm delete###{Id}wpDelC{gridId}_{number}", new Vector2(160, 24)))
-                {
-                    var ctrl = _view.Controller;
-                    ctrl.RecordAction(new VisualEQ.EditSystem.GridEntryDeleteAction(
-                        gridId, zoneId, snapshot, isPendingInsert));
-                    _wpDeleteArmedForKey = null;
-                }
-                ImGui.SameLine();
-                if (ImGui.Button($"Cancel###{Id}wpDelX{gridId}_{number}", new Vector2(90, 24)))
-                    _wpDeleteArmedForKey = null;
-            }
-            else
-            {
-                if (ImGui.Button($"Delete this waypoint###{Id}wpDel{gridId}_{number}", new Vector2(200, 24)))
-                {
-                    _wpDeleteArmedForKey = key;
-                    _wpDeleteArmedAt     = FrameTime;
-                }
             }
         }
 
@@ -2492,8 +1696,6 @@ namespace VisualEQ.Views
         // resyncs with the authoritative sp.CurrentHeading so undo/redo stay coherent.
         void RenderHeadingSlider(SpawnPoint sp)
         {
-            ImGui.Separator();
-
             // Resync buffer with authoritative heading unless the user is currently dragging.
             var isSameSpawn = _headingBufferSpawnId == sp.Record.Spawn.Id;
             if (!_wasHeadingSliderActive || !isSameSpawn)
@@ -2502,7 +1704,7 @@ namespace VisualEQ.Views
                 _headingBufferSpawnId = sp.Record.Spawn.Id;
             }
 
-            ImGui.Text("Edit heading (0–511):");
+            ImGui.Text("Facing (0 to 511)");
             // Dual input: coarse slider (visual position within 0-511) plus a
             // narrow DragFloat for precise typed / fine-adjusted values. Both
             // write to the same _headingBuffer so the release-detection state
@@ -2563,19 +1765,19 @@ namespace VisualEQ.Views
                 .ToList();
 
             var labels = new string[grids.Count + 1];
-            labels[0] = "None (0)";
+            labels[0] = "None: it stands still";
             int currentIdx = 0;
             for (int i = 0; i < grids.Count; i++)
             {
                 var g = grids[i].Grid;
                 var wpCount = grids[i].Waypoints.Count;
-                var prefix  = g.Id < 0 ? "[N] " : (grids[i].SpawnCount > 0 ? "[A] " : "[O] ");
-                labels[i + 1] = $"{prefix}Grid {g.Id} ({wpCount} wp)";
+                var note = g.Id < 0 ? ", new" : grids[i].SpawnCount > 0 ? "" : ", not used";
+                labels[i + 1] = $"Route {g.Id} ({wpCount} points{note})";
                 if (g.Id == current) currentIdx = i + 1;
             }
 
             var spawnId = sp.Record.Spawn.Id;
-            ImGui.Text($"Path grid ({sp.Record.Waypoints.Count} wp in scene)");
+            ImGui.Text("Route");
             var refIdx = currentIdx;
             if (ImGui.Combo($"###{Id}siPG{spawnId}", ref refIdx, labels) && refIdx != currentIdx)
             {
@@ -2597,7 +1799,7 @@ namespace VisualEQ.Views
         {
             var spawnId = sp.Record.Spawn.Id;
 
-            ImGui.Text("Position (DB axes)");
+            ImGui.Text("Position");
 
             // 3-in-a-row: fits the 380px default sidebar and keeps X/Y/Z visually
             // grouped as a single vector edit. Each DragFloat is 70px wide; the
@@ -2718,13 +1920,11 @@ namespace VisualEQ.Views
                 if (r.Kind == VisualEQ.Engine.LiquidRegion.KindWater) waterCount++;
 
             ImGui.Separator();
-            ImGui.Text($"Snap to water  (this zone has {waterCount} water region(s))");
-            // Display the DB coord un-swap so users can cross-reference with spawn2 rows.
-            ImGui.Text($"Spawn DB XY = ({scenePos.Y:F1}, {scenePos.X:F1})");
+            ImGui.Text($"Snap to water ({waterCount} water areas in this zone)");
 
             if (waterCount == 0)
             {
-                ImGui.Text("This zone has no water — re-convert to detect any.");
+                ImGui.Text("This zone has no water.");
                 return;
             }
 
@@ -2732,14 +1932,14 @@ namespace VisualEQ.Views
             float surfaceZ;
             if (engine.TryGetLiquidSurfaceZAt(scenePos.X, scenePos.Y, VisualEQ.Engine.LiquidRegion.KindWater, out surfaceZ))
             {
-                label = $"Snap Z to water (surface Z = {surfaceZ:F1})";
+                label = $"To the water surface (Z {surfaceZ:F1})";
                 ImGui.Text($"Over water. Current Z = {scenePos.Z:F1}");
             }
             else if (engine.TryGetNearestLiquidSurfaceZ(scenePos.X, scenePos.Y, VisualEQ.Engine.LiquidRegion.KindWater,
                 out surfaceZ, out var nearestName, out var dist))
             {
-                label = $"Snap Z to nearest water plane (surface Z = {surfaceZ:F1})";
-                ImGui.Text($"Outside water AABB — nearest region '{nearestName}' (~{dist:F0} units away)");
+                label = $"To the nearest water surface (Z {surfaceZ:F1})";
+                ImGui.Text($"Not over water. The nearest, '{nearestName}', is about {dist:F0} units away.");
                 ImGui.Text($"Current Z = {scenePos.Z:F1}");
             }
             else
@@ -2753,49 +1953,12 @@ namespace VisualEQ.Views
                 if (Vector3.DistanceSquared(scenePos, newScenePos) > 0.0001f)
                     _view.Controller.RecordAction(new SpawnMoveAction(sp, scenePos, newScenePos));
             }
-            ImGui.Text("Tip: hold Ctrl while dragging to keep custom Z (below surface, etc.)");
+            ImGui.Text("Hold Ctrl while dragging to keep the height.");
         }
 
-        void RenderPendingChangesSection(int index)
+        void RenderPendingList(EditBuffer buffer)
         {
-            RenderReorderHandles(index, "pc");
-
             var ctrl = _view.Controller;
-            var buffer = ctrl.PendingBuffer;
-            var total = buffer?.TotalPending ?? 0;
-
-            var header = total == 0 ? "Pending Changes" : $"Pending Changes ({total})";
-            // Closed by default — the count in the header keeps ambient awareness
-            // when unopened; expanding is only needed for detailed review.
-            if (!ImGui.CollapsingHeader($"{header}###{Id}pc", 0))
-                return;
-
-            if (buffer == null || total == 0)
-            {
-                ImGui.Text("No pending changes.");
-                return;
-            }
-
-            // Commit + Discard row.
-            if (ImGui.Button($"Commit to DB###{Id}pcC", new Vector2(140, 26)))
-                BeginCommit();
-            ImGui.SameLine();
-            if (ImGui.Button($"Discard All###{Id}pcD", new Vector2(140, 26)))
-            {
-                _discardConfirmSnapshot = buffer.TotalPending;
-                _discardConfirmActive = true;
-            }
-
-            // Undo / Redo row.
-            var us = ctrl.UndoStack;
-            if (ImGui.Button($"Undo ({us.UndoCount})###{Id}pcU", new Vector2(90, 24)))
-                ctrl.TryUndo();
-            ImGui.SameLine();
-            if (ImGui.Button($"Redo ({us.RedoCount})###{Id}pcR", new Vector2(90, 24)))
-                ctrl.TryRedo();
-
-            ImGui.Separator();
-
             const int maxItems = 20;
             var recentSpawns = buffer.Spawns.Values
                 .OrderByDescending(s => s.LastModifiedAt)
@@ -2829,94 +1992,125 @@ namespace VisualEQ.Views
             var recentRewrites = buffer.GridRewrites.Values
                 .OrderBy(g => g.GridId)
                 .ToList();
-            var hidden = total - recentRewrites.Count
+            // These have no button of their own.
+            var others = new (string What, int Count)[]
+            {
+                ("NPC settings", buffer.Npcs.Count),
+                ("Who spawns where", buffer.SpawnEntries.Count),
+                ("Factions", buffer.NpcFactionEntries.Count + buffer.NpcFactions.Count),
+                ("Loot", buffer.LootTableEntries.Count + buffer.LootDropEntries.Count + buffer.LootTables.Count),
+                ("Zone lines", buffer.ZonePoints.Count + buffer.ZonePointInserts.Count + buffer.ZonePointDeletes.Count),
+                ("New routes", buffer.GridInserts.Count),
+            };
+            var hidden = buffer.TotalPending - others.Sum(o => o.Count) - recentRewrites.Count
                 - recentSpawns.Count - recentSpawnDeletes.Count - recentSpawnInserts.Count - recentGrids.Count
                 - recentGridMeta.Count - recentInserts.Count - recentDeletes.Count;
 
-            // Fixed-height list child. Wheel scroll IS handled by the child when the
-            // mouse hovers it (standard ImGui behavior) — so if you hover the list,
-            // wheel scrolls the list; if you hover the inspector below, wheel scrolls
-            // the parent sidebar. Kept modest so the sidebar doesn't drown under lists.
-            ImGui.BeginChild($"###{Id}pcList", new Vector2(0, 180), true, WindowFlags.Default);
+            ImGui.BeginChild($"###{Id}pcList", new Vector2(0, 0), true, WindowFlags.Default);
 
             if (recentSpawns.Count > 0)
             {
-                ImGui.Text($"Spawn edits ({buffer.Spawns.Count}):");
+                ImGui.Text($"Moved spawns ({buffer.Spawns.Count}):");
                 foreach (var edit in recentSpawns)
                     RenderPendingSpawnRow(ctrl, edit);
             }
 
             if (recentSpawnDeletes.Count > 0)
             {
-                ImGui.Text($"Spawn deletes ({buffer.SpawnDeletes.Count}):");
+                ImGui.Text($"Removed spawns ({buffer.SpawnDeletes.Count}):");
                 foreach (var del in recentSpawnDeletes)
                     RenderPendingSpawnDeleteRow(ctrl, del);
             }
 
             if (recentSpawnInserts.Count > 0)
             {
-                ImGui.Text($"Spawn adds ({buffer.SpawnInserts.Count}):");
+                ImGui.Text($"New spawns ({buffer.SpawnInserts.Count}):");
                 foreach (var ins in recentSpawnInserts)
                     RenderPendingSpawnInsertRow(ctrl, ins);
             }
 
             if (recentGrids.Count > 0)
             {
-                ImGui.Text($"Waypoint edits ({buffer.GridEntries.Count}):");
+                ImGui.Text($"Changed route points ({buffer.GridEntries.Count}):");
                 foreach (var edit in recentGrids)
                     RenderPendingGridRow(ctrl, edit);
             }
 
             if (recentInserts.Count > 0)
             {
-                ImGui.Text($"Waypoint adds ({buffer.GridEntryInserts.Count}):");
+                ImGui.Text($"New route points ({buffer.GridEntryInserts.Count}):");
                 foreach (var ins in recentInserts)
                     RenderPendingGridInsertRow(ctrl, ins);
             }
 
             if (recentDeletes.Count > 0)
             {
-                ImGui.Text($"Waypoint deletes ({buffer.GridEntryDeletes.Count}):");
+                ImGui.Text($"Removed route points ({buffer.GridEntryDeletes.Count}):");
                 foreach (var del in recentDeletes)
                     RenderPendingGridDeleteRow(ctrl, del);
             }
 
             if (recentRewrites.Count > 0)
             {
-                ImGui.Text($"Cleaned grids ({buffer.GridRewrites.Count}):");
+                ImGui.Text($"Fixed routes ({buffer.GridRewrites.Count}):");
                 foreach (var rewrite in recentRewrites)
                     RenderPendingGridRewriteRow(ctrl, rewrite);
             }
 
             if (recentGridMeta.Count > 0)
             {
-                ImGui.Text($"Grid metadata ({buffer.Grids.Count}):");
+                ImGui.Text($"How routes are walked ({buffer.Grids.Count}):");
                 foreach (var edit in recentGridMeta)
                     RenderPendingGridMetaRow(ctrl, edit);
             }
 
-            ImGui.EndChild();
+            if (hidden > 0) ImGui.Text($"... and {hidden} more of these.");
+            foreach (var other in others)
+                if (other.Count > 0)
+                {
+                    ImGui.Text($"{other.What} ({other.Count}): use Undo to take these back");
+                    if (other.What == "NPC settings") RenderPendingNpcs(buffer);
+                    if (other.What == "Zone lines") RenderPendingLines(buffer);
+                }
 
-            if (hidden > 0)
-                ImGui.Text($"... and {hidden} more item(s) not shown.");
+            ImGui.EndChild();
+        }
+
+        static void RenderPendingNpcs(EditBuffer buffer)
+        {
+            var lines = buffer.Npcs.Values.OrderByDescending(n => n.LastModifiedAt).SelectMany(n => n.CurrentValues.Select(v =>
+            {
+                n.OriginalValues.TryGetValue(v.Key, out var before);
+                string Shown(string x) => string.IsNullOrEmpty(x) ? "nothing" : x.Length > 40 ? x.Substring(0, 40) + ".." : x;
+                return $"  {Pretty(n.DisplayName)}: {v.Key} {Shown(before)}, now {Shown(v.Value)}";
+            })).ToList();
+            foreach (var line in lines.Take(30)) ImGui.TextWrapped(line);
+            if (lines.Count > 30) ImGui.Text($"  ... and {lines.Count - 30} more");
+        }
+
+        static void RenderPendingLines(EditBuffer buffer)
+        {
+            foreach (var id in buffer.ZonePoints.Keys) ImGui.Text($"  Line {id}: changed");
+            foreach (var insert in buffer.ZonePointInserts.Keys) ImGui.Text($"  Line {insert}: new");
+            foreach (var id in buffer.ZonePointDeletes) ImGui.Text($"  Line {id}: removed");
         }
 
         void RenderPendingGridRewriteRow(Controller ctrl, VisualEQ.EditSystem.GridRewrite rewrite)
         {
-            ImGui.Text($"Grid {rewrite.GridId}: {rewrite.Original.Count} -> {rewrite.Current.Count} waypoints");
+            ImGui.Text($"Route {rewrite.GridId}: {rewrite.Original.Count} points, now {rewrite.Current.Count}");
             ImGui.SameLine();
             if (ctrl.PendingBuffer.HasWaypointEdits(rewrite.GridId))
-                ImGui.Text("(revert its later edits first)");
-            else if (ImGui.Button($"Revert###{Id}pcRevGw{rewrite.GridId}", new Vector2(70, 22)))
+                ImGui.Text("(take back its other changes first)");
+            else if (ImGui.Button($"Take back###{Id}pcRevGw{rewrite.GridId}", new Vector2(90, 22)))
                 ctrl.RecordAction(new VisualEQ.EditSystem.GridRewriteAction(rewrite.GridId, rewrite.ZoneId,
                     rewrite.Current, rewrite.CurrentType, rewrite.Original, rewrite.OriginalType));
         }
 
         void RenderPendingGridInsertRow(Controller ctrl, VisualEQ.EditSystem.GridEntryInsert ins)
         {
-            ImGui.Text($"Grid {ins.GridId} #{ins.Number} [NEW]");
+            ImGui.Text($"{Capital(RouteName(ins.GridId))}, point {ins.Number}");
             ImGui.SameLine();
-            if (ImGui.Button($"Revert###{Id}pcRevGi{ins.GridId}_{ins.Number}", new Vector2(70, 22)))
+            if (ImGui.Button($"Take back###{Id}pcRevGi{ins.GridId}_{ins.Number}", new Vector2(90, 22)))
             {
                 // Deleting a pending-insert row cleanly undoes the add.
                 ctrl.RecordAction(new VisualEQ.EditSystem.GridEntryDeleteAction(
@@ -2938,9 +2132,9 @@ namespace VisualEQ.Views
 
         void RenderPendingGridDeleteRow(Controller ctrl, VisualEQ.EditSystem.GridEntryDelete del)
         {
-            ImGui.Text($"Grid {del.GridId} #{del.Number} [DELETE]");
+            ImGui.Text($"{Capital(RouteName(del.GridId))}, point {del.Number}");
             ImGui.SameLine();
-            if (ImGui.Button($"Revert###{Id}pcRevGd{del.GridId}_{del.Number}", new Vector2(70, 22)))
+            if (ImGui.Button($"Take back###{Id}pcRevGd{del.GridId}_{del.Number}", new Vector2(90, 22)))
             {
                 // Re-inserts the snapshot row.
                 ctrl.RecordAction(new VisualEQ.EditSystem.GridEntryInsertAction(
@@ -2951,9 +2145,9 @@ namespace VisualEQ.Views
 
         void RenderPendingGridMetaRow(Controller ctrl, VisualEQ.EditSystem.GridEdit edit)
         {
-            ImGui.Text($"Grid {edit.Id} type={edit.CurrentType} type2={edit.CurrentType2}");
+            ImGui.Text($"Route {edit.Id}");
             ImGui.SameLine();
-            if (ImGui.Button($"Revert###{Id}pcRevGm{edit.Id}", new Vector2(70, 22)))
+            if (ImGui.Button($"Take back###{Id}pcRevGm{edit.Id}", new Vector2(90, 22)))
             {
                 if (edit.CurrentType != edit.OriginalType)
                     ctrl.RecordAction(new VisualEQ.EditSystem.GridFieldEditAction(
@@ -2970,9 +2164,9 @@ namespace VisualEQ.Views
 
         void RenderPendingGridRow(Controller ctrl, GridEntryEdit edit)
         {
-            ImGui.Text($"Grid {edit.GridId} waypoint #{edit.Number}");
+            ImGui.Text($"{Capital(RouteName(edit.GridId))}, point {edit.Number}");
             ImGui.SameLine();
-            if (ImGui.Button($"Revert###{Id}pcRevG{edit.GridId}_{edit.Number}", new Vector2(70, 22)))
+            if (ImGui.Button($"Take back###{Id}pcRevG{edit.GridId}_{edit.Number}", new Vector2(90, 22)))
                 RevertGridEdit(ctrl, edit);
         }
 
@@ -3015,19 +2209,19 @@ namespace VisualEQ.Views
         void RenderPendingSpawnRow(Controller ctrl, SpawnEdit edit)
         {
             var name = string.IsNullOrEmpty(edit.DisplayName) ? "?" : edit.DisplayName;
-            var label = $"'{name}' (#{edit.SpawnId})";
+            var label = $"{Pretty(name)} (spawn {edit.SpawnId})";
             ImGui.Text(label);
             ImGui.SameLine();
-            if (ImGui.Button($"Revert###{Id}pcRev{edit.SpawnId}", new Vector2(70, 22)))
+            if (ImGui.Button($"Take back###{Id}pcRev{edit.SpawnId}", new Vector2(90, 22)))
                 RevertSpawnEdit(ctrl, edit);
         }
 
         void RenderPendingSpawnDeleteRow(Controller ctrl, VisualEQ.EditSystem.SpawnDelete del)
         {
             var name = string.IsNullOrEmpty(del.DisplayName) ? "?" : del.DisplayName;
-            ImGui.Text($"'{name}' (#{del.SpawnId}) [DELETE]");
+            ImGui.Text($"{Pretty(name)} (spawn {del.SpawnId})");
             ImGui.SameLine();
-            if (ImGui.Button($"Revert###{Id}pcRevSd{del.SpawnId}", new Vector2(70, 22)))
+            if (ImGui.Button($"Take back###{Id}pcRevSd{del.SpawnId}", new Vector2(90, 22)))
             {
                 // Symmetric with SpawnDeleteAction — Apply un-hides, Revert re-hides. Undo
                 // history stays coherent: Ctrl+Z after this re-deletes, another Ctrl+Z restores.
@@ -3038,9 +2232,9 @@ namespace VisualEQ.Views
         void RenderPendingSpawnInsertRow(Controller ctrl, VisualEQ.EditSystem.SpawnInsert ins)
         {
             var name = string.IsNullOrEmpty(ins.DisplayName) ? "?" : ins.DisplayName;
-            ImGui.Text($"'{name}' (temp #{ins.TempSpawnId}) [NEW]");
+            ImGui.Text($"{Pretty(name)}");
             ImGui.SameLine();
-            if (ImGui.Button($"Revert###{Id}pcRevSi{ins.TempSpawnId}", new Vector2(70, 22)))
+            if (ImGui.Button($"Take back###{Id}pcRevSi{ins.TempSpawnId}", new Vector2(90, 22)))
             {
                 // Find the temp SpawnPoint in the scene and issue a delete against it —
                 // SpawnDeleteAction's pending-insert path drops the SpawnInsert entry and
@@ -3070,73 +2264,6 @@ namespace VisualEQ.Views
             ctrl.RecordAction(action);
         }
 
-        void RenderSpawnListSection(int index)
-        {
-            RenderReorderHandles(index, "sl");
-            if (!ImGui.CollapsingHeader($"Spawn List###{Id}sl", 0))
-                return;
-
-            ImGui.Text("Filter (name substring):");
-            // Negative push-width leaves ~30px on the right for the clear
-            // button so InputText + Button fit on one row regardless of the
-            // user's current sidebar width.
-            NsimGui.CimguiRaw.igPushItemWidth(-30f);
-            ImGui.InputText($"###{Id}slF", _spawnListFilter, (uint)_spawnListFilter.Length, InputTextFlags.Default, null);
-            NsimGui.CimguiRaw.igPopItemWidth();
-            ImGui.SameLine();
-            if (ImGui.Button($"X###{Id}slFx", new Vector2(22, 22)))
-                Array.Clear(_spawnListFilter, 0, _spawnListFilter.Length);
-            var filter = ReadBuffer(_spawnListFilter).Trim();
-
-            var ctrl = _view.Controller;
-            var spawns = ctrl.SpawnManager.SpawnPoints;
-
-            // One search row per (spawn, entry) pair. Previously only the primary
-            // (highest-Chance) NPC was searchable, so a shadowknight sharing a
-            // 25/25/25/25 spawngroup with skeletons was invisible unless he happened
-            // to be primary — that made the search silently omit editable NPCs.
-            // Now each spawngroup entry is a first-class hit; clicking a row also sets
-            // the SpawnPoint's focus so the scene model + NPC editor jump to that
-            // specific entry (not the highest-Chance one at that coord).
-            var flat = spawns
-                .SelectMany(sp => (sp.Record?.Entries ?? new List<Database.Models.SpawnEntryWithNpc>())
-                    .Select((e, idx) => new { Point = sp, Entry = e, Idx = idx }))
-                .Where(x => x.Entry?.Npc?.Name != null)
-                .Select(x => new
-                {
-                    x.Point,
-                    x.Idx,
-                    Name    = x.Entry.Npc.Name,
-                    Level   = x.Entry.Npc.Level,
-                    Chance  = x.Entry?.Entry?.Chance ?? 0,
-                    Siblings = x.Point.Record?.Entries?.Count ?? 1,
-                })
-                .Where(x => filter.Length == 0 || x.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
-                .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
-                .ThenByDescending(x => x.Chance)
-                .ToList();
-
-            var totalEntries = spawns.Sum(sp => sp.Record?.Entries?.Count ?? 0);
-            ImGui.Text($"{flat.Count} of {totalEntries} spawn entries ({spawns.Count} spawn2 rows)");
-
-            ImGui.BeginChild($"###{Id}slList", new Vector2(0, 200), true, WindowFlags.Default);
-            var selected = ctrl.SpawnManager.Selected;
-            foreach (var m in flat)
-            {
-                var sp = m.Point;
-                var isFocusedHere = sp == selected && sp.FocusedEntryIndex == m.Idx;
-                var siblingSuffix = m.Siblings > 1 ? $" [in group of {m.Siblings}]" : "";
-                // Chance shown as an ambient hint after the level so search results carry
-                // enough context to disambiguate — a 5% NPC is easy to miss without the %.
-                var label = m.Siblings > 1
-                    ? $"{m.Name} [L{m.Level}] {m.Chance}%{siblingSuffix} — spawn {sp.Record.Spawn.Id}###{Id}sl{sp.Record.Spawn.Id}e{m.Idx}"
-                    : $"{m.Name} [L{m.Level}]###{Id}sl{sp.Record.Spawn.Id}e{m.Idx}";
-                if (ImGui.Selectable(label, isFocusedHere))
-                    FocusEntryAndFly(sp, m.Idx);
-            }
-            ImGui.EndChild();
-        }
-
         // Fly-to + select + focus. Used by both the spawn list and (in future) any
         // deep-link that lands on a specific entry inside a spawngroup. Setting focus
         // BEFORE Select ensures the camera-frame code in FrameSelection sees the
@@ -3156,119 +2283,6 @@ namespace VisualEQ.Views
         {
             _view.Controller.SpawnManager.Select(sp.Model);
             _view.Controller.FrameSelection();
-        }
-
-        void RenderGridHealthSection(int index)
-        {
-            RenderReorderHandles(index, "gh");
-            if (ImGui.CollapsingHeader($"Grid Health###{Id}gh", 0))
-                _gridHealth.Render();
-        }
-
-        // Grid List — every grid in the current zone, attached AND orphan. Clicking a row
-        // sets Controller.SelectedGridId which drives UpdatePathGrids to render that grid's
-        // polyline (magenta for orphan, amber for attached). Clicking the currently-selected
-        // row again deselects. Independent of spawn selection — the polyline for the picked
-        // grid overrides the selected-spawn's polyline until deselected.
-        void RenderGridListSection(int index)
-        {
-            RenderReorderHandles(index, "gl");
-            var ctrl = _view.Controller;
-            var total = ctrl.ZoneGrids.Count;
-            if (!ImGui.CollapsingHeader($"Grid List ({total})###{Id}gl", 0))
-                return;
-
-            // Grid Mode toggle — the primary create/extend flow. When active, double-
-            // clicking any collision surface either appends a waypoint to the selected
-            // grid or creates a new grid + first waypoint at the click. Escape exits.
-            if (ctrl.EditModeEnabled)
-            {
-                var label = ctrl.GridModeActive
-                    ? $"Grid Mode: ON — double-click to place###{Id}glMode"
-                    : $"Grid Mode: OFF — click to enable###{Id}glMode";
-                if (ImGui.Button(label, new Vector2(280, 24)))
-                    ctrl.ToggleGridMode();
-
-                if (ctrl.GridModeActive)
-                {
-                    var targetLabel = ctrl.SelectedGridId.HasValue
-                        ? $"Target: grid {ctrl.SelectedGridId.Value} (append waypoint)"
-                        : "Target: NEW GRID (no grid selected)";
-                    ImGui.Text(targetLabel);
-                    ImGui.Text("Escape to exit. Spawn clicks disabled in Grid Mode.");
-                }
-
-                // Kept as a fallback for cases where the cursor can't reach a good surface
-                // (e.g. camera stuck inside geometry). Grid Mode is the recommended path.
-                if (ImGui.Button($"+ New Grid at camera (fallback)###{Id}glNew", new Vector2(280, 20)))
-                    ctrl.CreateNewGridAtCamera();
-            }
-
-            if (total == 0)
-            {
-                ImGui.Text("No grids loaded for this zone.");
-                return;
-            }
-
-            ImGui.Text("Filter (id substring):");
-            NsimGui.CimguiRaw.igPushItemWidth(-30f);
-            ImGui.InputText($"###{Id}glF", _gridListFilter, (uint)_gridListFilter.Length, InputTextFlags.Default, null);
-            NsimGui.CimguiRaw.igPopItemWidth();
-            ImGui.SameLine();
-            if (ImGui.Button($"X###{Id}glFx", new Vector2(22, 22)))
-                Array.Clear(_gridListFilter, 0, _gridListFilter.Length);
-            var filter = ReadBuffer(_gridListFilter).Trim();
-
-            // Sort order: pending [N] first (negative ids → top), then attached [A],
-            // then orphan [O]; each bucket sorted by id ascending.
-            int Rank(VisualEQ.Database.Models.ZoneGridRecord zg)
-            {
-                if (zg.Grid.Id < 0) return 0;             // pending insert
-                if (zg.SpawnCount > 0) return 1;          // attached
-                return 2;                                 // orphan
-            }
-
-            var matches = ctrl.ZoneGrids
-                .Where(zg => filter.Length == 0 || zg.Grid.Id.ToString().IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
-                .OrderBy(Rank)
-                .ThenBy(zg => zg.Grid.Id)
-                .ToList();
-
-            var pendingCount  = ctrl.ZoneGrids.Count(zg => zg.Grid.Id < 0);
-            var attachedCount = ctrl.ZoneGrids.Count(zg => zg.Grid.Id >= 0 && zg.SpawnCount > 0);
-            var orphanCount   = total - attachedCount - pendingCount;
-            var summary = pendingCount > 0
-                ? $"{matches.Count} of {total} — {pendingCount} pending, {attachedCount} attached, {orphanCount} orphan"
-                : $"{matches.Count} of {total} — {attachedCount} attached, {orphanCount} orphan";
-            ImGui.Text(summary);
-
-            ImGui.BeginChild($"###{Id}glList", new Vector2(0, 220), true, WindowFlags.Default);
-            foreach (var zg in matches)
-            {
-                var isPending  = zg.Grid.Id < 0;
-                var isAttached = zg.SpawnCount > 0;
-                var prefix = isPending ? "[N]" : (isAttached ? "[A]" : "[O]");
-                var attachedSuffix = (!isPending && isAttached) ? $" — {zg.SpawnCount} spawn{(zg.SpawnCount == 1 ? "" : "s")}" : "";
-                var pendingSuffix  = isPending ? " (uncommitted)" : "";
-                var label = $"{prefix} Grid {zg.Grid.Id} — {zg.Waypoints.Count} wp{(zg.Waypoints.Count == 1 ? "" : "s")}{attachedSuffix}{pendingSuffix}###{Id}gl{zg.Grid.Id}";
-                var isSelected = ctrl.SelectedGridId == zg.Grid.Id;
-                if (ImGui.Selectable(label, isSelected))
-                {
-                    // Second click on the currently-selected row deselects. A pick flies
-                    // the camera to the grid, which may be nowhere near the camera.
-                    ctrl.SelectGrid(isSelected ? (int?)null : zg.Grid.Id);
-                    if (!isSelected)
-                        ctrl.FrameGridSelection();
-                }
-            }
-            ImGui.EndChild();
-
-            if (ctrl.SelectedGridId.HasValue)
-            {
-                if (ctrl.PathNote != null) ImGui.TextWrapped(ctrl.PathNote);
-                if (ImGui.Button($"Clear grid selection###{Id}glClear", new Vector2(200, 22)))
-                    ctrl.SelectGrid(null);
-            }
         }
 
         static string ReadBuffer(byte[] buf) =>
@@ -3298,295 +2312,10 @@ namespace VisualEQ.Views
             ImGui.Text($"{label} {Spinner()}", new Vector4(0.65f, 0.65f, 0.65f, 1.0f));
         }
 
-        void RenderZonePointsSection(int index)
-        {
-            RenderReorderHandles(index, "zp");
-            var ctrl = _view.Controller;
-            var owned = ctrl.ZonePointManager.ZonePoints.Count;
-            var incoming = ctrl.ZonePointManager.IncomingPoints.Count;
-            var header = incoming > 0
-                ? $"Zone Points ({owned} owned + {incoming} incoming)###{Id}zp"
-                : $"Zone Points ({owned})###{Id}zp";
-            if (!ImGui.CollapsingHeader(header, 0))
-                return;
-
-            // Creation controls — quick camera-XY spawn + drag-to-draw. Only visible in
-            // edit mode.
-            if (ctrl.EditModeEnabled)
-            {
-                if (ImGui.Button($"+ New Box###{Id}zpNewBox", new Vector2(110, 22)))
-                    ctrl.CreateZonePoint(0);
-                ImGui.SameLine();
-                if (ImGui.Button($"+ New Plane###{Id}zpNewPlane", new Vector2(110, 22)))
-                    ctrl.CreateZonePoint(1); // default to X-plane; user flips to Y in inspector
-
-                // Drag-to-create buttons. Toggle the Controller's active creation mode;
-                // when active, EngineCore intercepts left-click-drag on the ground plane
-                // to draw a preview + commit an INSERT on release. Escape cancels.
-                var boxActive   = ctrl.ActiveCreation == Controller.CreationMode.DrawBox;
-                var planeActive = ctrl.ActiveCreation == Controller.CreationMode.DrawPlane;
-
-                if (boxActive)
-                {
-                    if (ImGui.Button($"Cancel draw###{Id}zpDrawCancel", new Vector2(110, 22)))
-                        ctrl.CancelCreation();
-                }
-                else
-                {
-                    if (ImGui.Button($"Draw Box###{Id}zpDrawBox", new Vector2(110, 22)))
-                        ctrl.EnterCreationMode(Controller.CreationMode.DrawBox);
-                }
-                ImGui.SameLine();
-                if (planeActive)
-                {
-                    if (ImGui.Button($"Cancel draw###{Id}zpDrawCancelP", new Vector2(110, 22)))
-                        ctrl.CancelCreation();
-                }
-                else
-                {
-                    if (ImGui.Button($"Draw Plane###{Id}zpDrawPlane", new Vector2(110, 22)))
-                        ctrl.EnterCreationMode(Controller.CreationMode.DrawPlane);
-                }
-
-                if (boxActive)   ImGui.Text("Left-click-drag on the ground → new box. Esc cancels.");
-                if (planeActive) ImGui.Text("Left-click-drag a line → new plane. Esc cancels.");
-                if (!boxActive && !planeActive)
-                    ImGui.Text("+ New: at camera position.  Draw: click-and-drag in world.");
-                ImGui.Separator();
-            }
-
-            if (owned == 0 && incoming == 0)
-            {
-                ImGui.Text("No trilogy_zone_points rows for this zone.");
-                if (ctrl.EditModeEnabled)
-                    ImGui.Text("Click + New Box or + New Plane above to add one.");
-                return;
-            }
-
-            var selected = ctrl.ZonePointManager.Selected;
-            ImGui.BeginChild($"###{Id}zpList", new Vector2(0, 160), true, WindowFlags.Default);
-
-            // Incoming rows first — small `[IN]` badge + "← <source>" so users can spot
-            // arrival pads before scrolling through owned rows.
-            foreach (var zp in ctrl.ZonePointManager.IncomingPoints)
-            {
-                var dirty  = zp.IsDirty ? " *" : "";
-                var label  = $"[IN] #{zp.Row.Id} ← {zp.Row.Zone}{dirty}###{Id}zpItemIN{zp.Row.Id}";
-                if (ImGui.Selectable(label, ReferenceEquals(zp, selected)))
-                    FlyToZonePoint(zp);
-            }
-            if (incoming > 0 && owned > 0) ImGui.Separator();
-
-            foreach (var zp in ctrl.ZonePointManager.ZonePoints)
-            {
-                string badge;
-                switch (zp.Health)
-                {
-                    case VisualEQ.ZonePointSystem.ZonePointHealth.Green:  badge = "[G]"; break;
-                    case VisualEQ.ZonePointSystem.ZonePointHealth.Yellow: badge = "[Y]"; break;
-                    case VisualEQ.ZonePointSystem.ZonePointHealth.Purple: badge = "[P]"; break;
-                    case VisualEQ.ZonePointSystem.ZonePointHealth.Red:    badge = "[R]"; break;
-                    default: badge = "[?]"; break;
-                }
-                string mode;
-                switch (zp.Row.UseNewZoning)
-                {
-                    case 0: mode = "box"; break;
-                    case 1: mode = "X-plane"; break;
-                    case 2: mode = "Y-plane"; break;
-                    default: mode = "mode?"; break;
-                }
-                var dirty = zp.IsDirty ? " *" : "";
-                var pending = zp.IsPendingInsert ? " [NEW]" : "";
-                var sandwich = ctrl.SandwichResults.ContainsKey(zp.Row.Id) ? " [SANDWICH]" : "";
-                var idLabel = zp.IsPendingInsert ? "new" : zp.Row.Id.ToString();
-                var label = $"{badge}{sandwich} #{idLabel} {mode} → {zp.Row.TargetZone}{dirty}{pending}###{Id}zpItem{zp.Row.Id}";
-
-                if (ImGui.Selectable(label, ReferenceEquals(zp, selected)))
-                    FlyToZonePoint(zp);
-            }
-            ImGui.EndChild();
-
-            if (selected != null)
-                RenderZonePointInspector(selected, ctrl.EditModeEnabled);
-        }
-
         void FlyToZonePoint(VisualEQ.ZonePointSystem.ZonePoint zp)
         {
             _view.Controller.ZonePointManager.Select(zp);
             _view.Controller.FrameZonePointSelection();
-        }
-
-        // Selected-zone-point inspector. When editable is false (edit mode off) fields
-        // render as read-only text; when true, fields render as ImGui inputs and each
-        // field-edit commits a ZonePointFieldEditAction on release-with-change (so
-        // one keystroke doesn't spawn a hundred undo entries).
-        void RenderZonePointInspector(VisualEQ.ZonePointSystem.ZonePoint zp, bool editable)
-        {
-            // Incoming rows get a simpler read-mostly view — the row physically belongs to
-            // another zone (trilogy_zone_points.zone = source), so most fields don't make
-            // sense to edit from this zone's perspective. Only the heading (which direction
-            // arriving players face on landing) is exposed for editing.
-            if (zp.IsIncoming)
-            {
-                RenderIncomingInspector(zp, editable);
-                return;
-            }
-
-            ImGui.Separator();
-            var idLabel = zp.IsPendingInsert ? "new" : zp.Row.Id.ToString();
-            var suffix  = zp.IsPendingInsert ? " [NEW — will INSERT on commit]" : "";
-            ImGui.Text($"Selected: #{idLabel}  (health: {zp.Health}){suffix}");
-
-            // Delete affordance — two-click confirm to prevent misclicks. First click arms;
-            // second within a couple seconds actually deletes. Only visible in edit mode.
-            if (editable)
-            {
-                if (_zpDeleteArmedForId == zp.Row.Id &&
-                    (FrameTime - _zpDeleteArmedAt) < DeleteConfirmSeconds)
-                {
-                    if (ImGui.Button($"Confirm delete###{Id}zpDelC", new Vector2(160, 24)))
-                    {
-                        _view.Controller.DeleteSelectedZonePoint();
-                        _zpDeleteArmedForId = 0;
-                    }
-                    ImGui.SameLine();
-                    if (ImGui.Button($"Cancel###{Id}zpDelX", new Vector2(90, 24)))
-                        _zpDeleteArmedForId = 0;
-                }
-                else
-                {
-                    if (ImGui.Button($"Delete this trigger###{Id}zpDel", new Vector2(180, 24)))
-                    {
-                        _zpDeleteArmedForId = zp.Row.Id;
-                        _zpDeleteArmedAt    = FrameTime;
-                    }
-                }
-            }
-
-            // ─── Sandwich warning (bright red) ─────────────────────────────────────
-            if (_view.Controller.SandwichResults.TryGetValue(zp.Row.Id, out var sandwich))
-            {
-                ImGui.Separator();
-                var warn = new Vector4(1.0f, 0.30f, 0.30f, 1f);
-                ImGui.Text("SANDWICH DETECTED", warn);
-                ImGui.Text($"Landing in {zp.Row.TargetZone} at ({zp.Row.TargetX:F0},{zp.Row.TargetY:F0},{zp.Row.TargetZ:F0})");
-                ImGui.Text($"falls inside row #{sandwich.OffendingRow.Id} in {sandwich.OffendingRow.TargetZone ?? "?"}.");
-                ImGui.Text("Arriving players will be re-teleported immediately.");
-                if (editable)
-                {
-                    if (ImGui.Button($"Shift landing 50 units away###{Id}zpSw", new Vector2(230, 24)))
-                        _view.Controller.ShiftLandingAwayFromSandwich(zp.Row.Id);
-                }
-            }
-
-            // ─── Source position + size (read-only readout; edit these via world drag) ──
-            ImGui.Separator();
-            ImGui.Text("Source (drag in world to edit)");
-            var db = zp.Row;
-            ImGui.Text($"  x, y, z = ({db.X:F1}, {db.Y:F1}, {db.Z:F1})");
-            if (db.UseNewZoning == 0)
-            {
-                var zStr = db.MaxZDiff == 0 ? "∞" : db.MaxZDiff.ToString();
-                ImGui.Text($"  Zrange={db.Zrange}  MaxZDiff={zStr}");
-            }
-
-            // ─── Mode ────────────────────────────────────────────────────────────────
-            ImGui.Separator();
-            ImGui.Text("Mode");
-            RenderModeRadios(zp, editable);
-            ImGui.Text("Box = tight portal / door. Plane = wide outdoor zone edge.");
-
-            // ─── Plane crossing bounds — only relevant for modes 1/2 ─────────────────
-            if (db.UseNewZoning == 1 || db.UseNewZoning == 2)
-            {
-                ImGui.Separator();
-                var perpAxis = db.UseNewZoning == 1 ? "Y" : "X";
-                ImGui.Text($"Plane bounds ({perpAxis} axis extent)");
-                RenderFloatField(zp, VisualEQ.EditSystem.ZonePointFieldEditAction.Field.MinVert,
-                    "MinVert", () => zp.Row.MinVert, v => zp.Row.MinVert = v, editable);
-                RenderFloatField(zp, VisualEQ.EditSystem.ZonePointFieldEditAction.Field.MaxVert,
-                    "MaxVert", () => zp.Row.MaxVert, v => zp.Row.MaxVert = v, editable);
-                RenderFloatField(zp, VisualEQ.EditSystem.ZonePointFieldEditAction.Field.CenterPoint,
-                    "CenterPoint", () => zp.Row.CenterPoint, v => zp.Row.CenterPoint = v, editable);
-                ImGui.Text($"MinVert/MaxVert bracket the trigger line along the {perpAxis} axis.");
-                ImGui.Text("Both 0 = unbounded (spans the whole zone).");
-            }
-
-            // ─── Target ──────────────────────────────────────────────────────────────
-            ImGui.Separator();
-            ImGui.Text("Target");
-            RenderTargetZoneField(zp, editable);
-            RenderCoordFieldWithWildcard(zp, "target_x",
-                VisualEQ.EditSystem.ZonePointFieldEditAction.Field.TargetX,
-                () => zp.Row.TargetX, v => zp.Row.TargetX = v, editable);
-            RenderCoordFieldWithWildcard(zp, "target_y",
-                VisualEQ.EditSystem.ZonePointFieldEditAction.Field.TargetY,
-                () => zp.Row.TargetY, v => zp.Row.TargetY = v, editable);
-            RenderCoordFieldWithWildcard(zp, "target_z",
-                VisualEQ.EditSystem.ZonePointFieldEditAction.Field.TargetZ,
-                () => zp.Row.TargetZ, v => zp.Row.TargetZ = v, editable);
-            // Owned heading. Uses a dedicated slider (not RenderFloatField) so the
-            // recorded action carries WIRE-scale values that Apply writes back to
-            // zp.Row.Heading verbatim. RenderFloatField's transition capture stores the
-            // reader's display value, and Apply would then push /loc-scale numbers
-            // straight into a wire-scale field — that broke undo/redo before this
-            // dedicated widget was added.
-            //
-            // trilogy_zone_points.heading is on the 0-255 wire scale — the server does
-            // heading * 2 at fire time (trilogy_client.cpp:1919) to produce its 0-512
-            // internal value which the client then displays via /loc. Edit in /loc
-            // scale so what the user types matches what they see in game.
-            RenderOwnedHeadingSlider(zp, editable);
-            ImGui.Text("Check 'wild' on an axis to preserve the player's coord across zones.");
-
-            // ─── Keep flags ──────────────────────────────────────────────────────────
-            ImGui.Separator();
-            ImGui.Text("Keep player axis on teleport");
-            RenderKeepCheckbox(zp, VisualEQ.EditSystem.ZonePointFieldEditAction.Field.KeepX,
-                "keepX", () => zp.Row.KeepX, v => zp.Row.KeepX = v, editable);
-            RenderKeepCheckbox(zp, VisualEQ.EditSystem.ZonePointFieldEditAction.Field.KeepY,
-                "keepY", () => zp.Row.KeepY, v => zp.Row.KeepY = v, editable);
-            RenderKeepCheckbox(zp, VisualEQ.EditSystem.ZonePointFieldEditAction.Field.KeepZ,
-                "keepZ", () => zp.Row.KeepZ, v => zp.Row.KeepZ = v, editable);
-            ImGui.Text("Preserve the player's axis-value on teleport. Check for outdoor");
-            ImGui.Text("edges where source and target zones share a coord system.");
-
-            if (zp.IsDirty)
-            {
-                ImGui.Separator();
-                ImGui.Text("Unsaved edits (see Pending Changes).");
-            }
-        }
-
-        // Compact inspector for incoming rows. The row lives in another zone (Row.Zone =
-        // the source shortname); we can still UPDATE it by id at commit time, but the only
-        // field that's meaningful to edit from the arrival-zone's perspective is the
-        // landing heading. Everything else renders as read-only context.
-        void RenderIncomingInspector(VisualEQ.ZonePointSystem.ZonePoint zp, bool editable)
-        {
-            ImGui.Separator();
-            var dirty = zp.IsDirty ? "  *" : "";
-            ImGui.Text($"Selected: #{zp.Row.Id}  (incoming from {zp.Row.Zone}){dirty}");
-            ImGui.Text("Arriving players land here from another zone. Read-only except heading.");
-
-            ImGui.Separator();
-            ImGui.Text("Landing coord (target_x / y / z)");
-            ImGui.Text($"  ({zp.Row.TargetX:F1}, {zp.Row.TargetY:F1}, {zp.Row.TargetZ:F1})");
-
-            ImGui.Text("Source coord in " + zp.Row.Zone + " (context)");
-            ImGui.Text($"  ({zp.Row.X:F1}, {zp.Row.Y:F1}, {zp.Row.Z:F1})");
-
-            ImGui.Separator();
-            ImGui.Text("Landing heading (0–511, matches client /loc)");
-            RenderIncomingHeadingSlider(zp, editable);
-            ImGui.Text("Angle the arriving character faces on entry.");
-
-            if (zp.IsDirty)
-            {
-                ImGui.Separator();
-                ImGui.Text("Unsaved edits (see Pending Changes).");
-            }
         }
 
         // Per-incoming heading slider — its own buffered state so a drag records a single
@@ -3601,7 +2330,7 @@ namespace VisualEQ.Views
             if (!editable)
             {
                 // Display in /loc scale (row.Heading * 2). DB storage stays 0-255 wire.
-                ImGui.Text($"  heading = {zp.Row.Heading * 2f:F0}  (client /loc scale)");
+                ImGui.Text($"  Facing on arrival: {zp.Row.Heading * 2f:F0}");
                 return;
             }
 
@@ -3676,7 +2405,7 @@ namespace VisualEQ.Views
         {
             if (!editable)
             {
-                ImGui.Text($"  heading (0-511) = {zp.Row.Heading * 2f:F0}   (DB wire = {zp.Row.Heading:F0})");
+                ImGui.Text($"  Facing on arrival: {zp.Row.Heading * 2f:F0}");
                 return;
             }
 
@@ -3688,7 +2417,7 @@ namespace VisualEQ.Views
                 _zpOwnedHeadingRowId  = zp.Row.Id;
             }
 
-            ImGui.Text("heading (0-511, matches client /loc)");
+            ImGui.Text("Facing on arrival (0 to 511)");
             var displayVal = _zpOwnedHeadingBuffer * 2f;
             var changed = ImGui.SliderFloat($"###{Id}zpOwnHead", ref displayVal, 0f, 511f, "%.0f", 1f);
             var sliderActive = ImGui.IsAnyItemActive();
@@ -3751,52 +2480,24 @@ namespace VisualEQ.Views
             HandleActivationTransition(zp, which, current, () => read());
         }
 
-        // target_x/y/z gets a wildcard checkbox next to the numeric input. Toggling on
-        // sets the sentinel 999999; toggling off drops to 0 (user can then type a real
-        // value). Wildcard toggles route through the same field-edit action path.
-        void RenderCoordFieldWithWildcard(
+        // Where the player lands on one axis: a number, unless the player keeps their own (KeepBoxes).
+        void RenderLandingField(
             VisualEQ.ZonePointSystem.ZonePoint zp,
             string label,
             VisualEQ.EditSystem.ZonePointFieldEditAction.Field which,
             Func<float> read,
             Action<float> write,
+            bool kept,
             bool editable)
         {
-            var current = read();
-            var isWild = VisualEQ.ZonePointSystem.ZonePointWildcards.IsWildcard(current);
-
-            if (!editable)
+            if (!kept)
             {
-                ImGui.Text(isWild ? $"  {label} = <wildcard>" : $"  {label} = {current:F2}");
+                RenderFloatField(zp, which, label, read, write, editable);
                 return;
             }
-
-            var wildLocal = isWild;
-            if (ImGui.Checkbox($"wild###{Id}zpW{(int)which}", ref wildLocal))
-            {
-                var before = current;
-                var after  = wildLocal
-                    ? VisualEQ.ZonePointSystem.ZonePointWildcards.Sentinel
-                    : 0f;
-                if (Math.Abs(before - after) > 0.001f)
-                {
-                    _view.Controller.RecordAction(
-                        new VisualEQ.EditSystem.ZonePointFieldEditAction(zp, which, before, after));
-                }
-                return; // don't render the InputFloat this frame — value just changed
-            }
-            ImGui.SameLine();
-
-            if (isWild)
-            {
-                ImGui.Text($"{label} = <wildcard>");
-                return;
-            }
-
-            var val = current;
-            var changed = ImGui.DragFloat($"{label}###{Id}zpF{(int)which}", ref val, 0f, 0f, 1f, "%.2f", 1f);
-            if (changed) write(val);
-            HandleActivationTransition(zp, which, current, () => read());
+            // As high as the number field, so the boxes below don't move under the mouse.
+            if (editable) ImGui.AlignTextToFramePadding();
+            ImGui.Text($"{label}: the player keeps their own", Look.Dim);
         }
 
         void RenderTargetZoneField(VisualEQ.ZonePointSystem.ZonePoint zp, bool editable)
@@ -3805,7 +2506,7 @@ namespace VisualEQ.Views
 
             if (!editable)
             {
-                ImGui.Text($"  target_zone = '{current}'");
+                ImGui.Text($"Leads to: {current}");
                 return;
             }
 
@@ -3829,7 +2530,7 @@ namespace VisualEQ.Views
                 _zpTargetZoneBufferForId = zp.Row.Id;
             }
 
-            ImGui.Text("target_zone");
+            ImGui.Text("Leads to zone");
             ImGui.InputText($"###{Id}zpTZ", _zpTargetZoneBuffer, (uint)_zpTargetZoneBuffer.Length, InputTextFlags.Default, null);
             HandleActivationTransition(
                 zp,
@@ -3838,30 +2539,32 @@ namespace VisualEQ.Views
                 () => ReadBuffer(_zpTargetZoneBuffer));
         }
 
+        // "Keep" has two spellings in the database: the keep column, or 999999 as the landing number.
+        // The server reads both for a box and only the column for a wall. We write the column.
         void RenderKeepCheckbox(
             VisualEQ.ZonePointSystem.ZonePoint zp,
-            VisualEQ.EditSystem.ZonePointFieldEditAction.Field which,
             string label,
-            Func<int> read,
-            Action<int> write,
+            VisualEQ.EditSystem.ZonePointFieldEditAction.Field keep,
+            int column,
+            VisualEQ.EditSystem.ZonePointFieldEditAction.Field target,
+            float landing,
+            bool kept,
             bool editable)
         {
-            var current = read();
             if (!editable)
             {
-                ImGui.Text($"  {label} = {(current != 0 ? "true" : "false")}");
+                ImGui.Text($"{label}: {(kept ? "yes" : "no")}");
                 return;
             }
-            var val = current != 0;
-            if (ImGui.Checkbox($"{label}###{Id}zpK{(int)which}", ref val))
+            var val = kept;
+            if (!ImGui.Checkbox($"{label}###{Id}zpK{(int)keep}", ref val) || val == kept) return;
+            void Record(VisualEQ.EditSystem.ZonePointFieldEditAction.Field which, object before, object after) =>
+                _view.Controller.RecordAction(new VisualEQ.EditSystem.ZonePointFieldEditAction(zp, which, before, after));
+            if (val) Record(keep, column, 1);
+            else
             {
-                var before = current;
-                var after  = val ? 1 : 0;
-                if (before != after)
-                {
-                    _view.Controller.RecordAction(
-                        new VisualEQ.EditSystem.ZonePointFieldEditAction(zp, which, before, after));
-                }
+                if (column != 0) Record(keep, column, 0);
+                if (VisualEQ.ZonePointSystem.ZonePointWildcards.IsWildcard(landing)) Record(target, landing, 0f);
             }
         }
 
@@ -3874,8 +2577,8 @@ namespace VisualEQ.Views
                 switch (current)
                 {
                     case 0: name = "box"; break;
-                    case 1: name = "X-plane"; break;
-                    case 2: name = "Y-plane"; break;
+                    case 1: name = "wall (fixed X)"; break;
+                    case 2: name = "wall (fixed Y)"; break;
                     default: name = "?"; break;
                 }
                 ImGui.Text($"  {name} (UseNewZoning={current})");
@@ -3896,9 +2599,9 @@ namespace VisualEQ.Views
             }
             Radio(0, "box",     "0");
             ImGui.SameLine();
-            Radio(1, "X-plane", "1");
+            Radio(1, "wall (fixed X)", "1");
             ImGui.SameLine();
-            Radio(2, "Y-plane", "2");
+            Radio(2, "wall (fixed Y)", "2");
         }
 
         // Detects the was-active → not-active transition for the most-recently-rendered
@@ -3968,70 +2671,6 @@ namespace VisualEQ.Views
             _zpActiveEditZonePointId = null;
             _zpActiveEditBeforeValue = null;
             _zpActiveEditReader      = null;
-        }
-
-        // Full-fidelity NPC row inspector. Slice 2 turns Slice 1's read-only view into
-        // a full editor — every non-visual, non-special-abilities column is editable in
-        // edit mode. Foreign-key int fields (loottable, faction, merchant, spells,
-        // effects) render with resolved names via ReferenceDataCache and open a modal
-        // typeahead picker for edits.
-        //
-        // Data flow:
-        //   SelectedSpawn → primary NPC id → async fetch via NpcRepository → NpcTypeFull
-        //   → clone into _displayedNpc + overlay pending buffer edits → widgets read/write
-        //   _displayedNpc for live feedback → activation-transition flush records one
-        //   NpcFieldEditAction per widget-release cycle → PendingBuffer.Npcs → EditCommitter
-        //   → UPDATE npc_types on Save.
-        void RenderNpcDetailsSection(int index)
-        {
-            RenderReorderHandles(index, "nd");
-            if (!ImGui.CollapsingHeader($"NPC Details###{Id}nd", 0))
-                return;
-
-            var sp = _view.SelectedSpawn;
-            if (sp == null)
-            {
-                ImGui.Text("Click a spawn to view full NPC details.");
-                return;
-            }
-
-            // Track the focused entry (defaults to the highest-Chance entry at load;
-            // sidebar cycler shifts it). MaintainNpcDetailsFetch is keyed on this npcId,
-            // so a focus change automatically triggers a fresh fetch + _displayedNpc
-            // rebuild next frame — no explicit invalidation needed here.
-            var primary = sp.FocusedEntry;
-            var npcId = primary?.Npc?.Id ?? 0;
-            if (npcId == 0)
-            {
-                ImGui.Text("(no NPC selected in spawngroup)");
-                return;
-            }
-
-            MaintainNpcDetailsFetch(npcId);
-
-            // Loading / error / not-found precede the data render so we don't flash a stale
-            // NPC's fields when the user selects a different spawn.
-            if (_npcDetailsInFlightForId == npcId)
-            {
-                LoadingText("Loading NPC details");
-                return;
-            }
-            if (_npcDetailsFetchedForId == npcId && _npcDetailsError != null)
-            {
-                ImGui.Text($"Error: {_npcDetailsError}", new Vector4(0.95f, 0.35f, 0.25f, 1f));
-                return;
-            }
-            if (_npcDetailsData == null || _npcDetailsData.Id != npcId)
-            {
-                ImGui.Text("NPC row not found in database.");
-                return;
-            }
-
-            MaintainDisplayedNpc(npcId);
-            if (_displayedNpc == null) return;
-
-            var editable = _view.Controller.EditModeEnabled;
-            RenderNpcDetailsBody(_displayedNpc, editable);
         }
 
         void MaintainNpcDetailsFetch(int npcId)
@@ -4579,32 +3218,6 @@ namespace VisualEQ.Views
             }
         }
 
-        void NpcLong(int npcId, string field, string label,
-            System.Func<long> read, System.Action<long> write, bool editable)
-        {
-            var current = read();
-            if (!editable)
-            {
-                ImGui.Text($"  {label}: {current}");
-                return;
-            }
-            ImGui.Text(label);
-            // DragFloat carries ~7 significant digits; values > ~10^7 lose low-bit
-            // precision on edit. Practical HP/mana/regen ranges fit fine.
-            var val = (float)current;
-            var changed = ImGui.DragFloat($"###{Id}nl{field}", ref val, 0f, 0f, 1f, "%.0f", 1f);
-            if (changed)
-            {
-                var asLong = (long)System.Math.Round((double)val);
-                if (asLong < 0) asLong = 0;
-                if (asLong != current)
-                {
-                    write(asLong);
-                    RecordNpcFieldEdit(npcId, field, current, asLong, _displayedNpc?.Name ?? "?");
-                }
-            }
-        }
-
         void NpcFloat(int npcId, string field, string label,
             System.Func<float> read, System.Action<float> write, bool editable, string fmt = "F2")
         {
@@ -4695,7 +3308,7 @@ namespace VisualEQ.Views
             ImGui.Text(label);
             if (currentIdx < 0)
             {
-                ImGui.Text($"  (current DB value {current} is outside preset list — pick to change)");
+                ImGui.Text($"  (current DB value {current} is outside preset list - pick to change)");
                 currentIdx = 0;
             }
             var refIdx = currentIdx;
@@ -4776,11 +3389,12 @@ namespace VisualEQ.Views
                 return;
             }
             ImGui.Text($"{label}: {resolved}");
-            ImGui.SameLine();
-            if (ImGui.Button($"Change###{Id}nip{field}", new Vector2(90, 22)))
+            Beside(150f);
+            if (ImGui.Button($"Change###{Id}nip{field}", new Vector2(80, 22)))
                 BeginFkPicker(table, field, label, npcId, current);
+            if (current == 0) return;
             ImGui.SameLine();
-            if (current != 0 && ImGui.Button($"Clear###{Id}nipc{field}", new Vector2(60, 22)))
+            if (ImGui.Button($"Clear###{Id}nipc{field}", new Vector2(60, 22)))
             {
                 // Explicit clear sets the FK to 0 (EQEmu's "no assignment" sentinel).
                 var display = _displayedNpc?.Name ?? "?";
@@ -4981,7 +3595,7 @@ namespace VisualEQ.Views
         {
             if (npcFactionId <= 0)
             {
-                ImGui.Text("(no faction set assigned — pick one in the References section)");
+                ImGui.Text("(no faction set: pick one above)");
                 return;
             }
 
@@ -5003,7 +3617,7 @@ namespace VisualEQ.Views
             }
             if (_factionEntriesFetchedFor != npcFactionId || _factionEntriesData == null)
             {
-                ImGui.Text("Waiting for faction entries…");
+                ImGui.Text("Waiting for faction entries...");
                 return;
             }
 
@@ -5021,10 +3635,10 @@ namespace VisualEQ.Views
             }
             else
             {
-                ImGui.Text($"Set #{npcFactionId} — \"{setName}\"");
+                ImGui.Text($"Set #{npcFactionId} - \"{setName}\"");
                 string primaryLine;
                 if (effectiveSet == null)
-                    primaryLine = "(loading…)";
+                    primaryLine = "(loading...)";
                 else if (effectiveSet.PrimaryFaction == 0)
                     primaryLine = "(none)";
                 else if (!string.IsNullOrWhiteSpace(effectiveSet.PrimaryFactionName))
@@ -5089,7 +3703,7 @@ namespace VisualEQ.Views
                 // Faction name column — plain text; ID follows the name so the row
                 // reads at a glance and the id is available for anyone jumping into
                 // faction_list directly.
-                ImGui.Text(factionName);
+                Cut(factionName, xValue - 6f);
 
                 if (!editable)
                 {
@@ -5160,7 +3774,7 @@ namespace VisualEQ.Views
             if (editable)
             {
                 ImGui.Separator();
-                if (ImGui.Button($"+ Add faction hit…###{Id}nfeAdd{npcFactionId}", new Vector2(160, 24)))
+                if (ImGui.Button($"+ Add faction hit...###{Id}nfeAdd{npcFactionId}", new Vector2(160, 24)))
                 {
                     // Open the FK picker over faction_list with a callback that inserts
                     // a new entry (value=0 defaults) instead of writing an NpcFieldEditAction.
@@ -5371,18 +3985,18 @@ namespace VisualEQ.Views
                 ImGui.Text("No loottable assigned.");
                 if (!editable)
                 {
-                    ImGui.Text("(read-only mode — flip to edit to assign one)");
+                    ImGui.Text("(read-only mode - flip to edit to assign one)");
                     return;
                 }
-                if (ImGui.Button($"Pick existing loottable…###{Id}ndPickLT0", new Vector2(200, 24)))
+                if (ImGui.Button($"Pick existing loottable...###{Id}ndPickLT0", new Vector2(200, 24)))
                 {
                     BeginFkPicker(
                         VisualEQ.SpawnSystem.ReferenceDataCache.Table.LootTable,
                         "loottable_id", "Loot table",
                         npcId, 0);
                 }
-                ImGui.SameLine();
-                if (ImGui.Button($"+ New empty loottable…###{Id}ndNewLT0", new Vector2(200, 24)))
+                Beside(200f);
+                if (ImGui.Button($"+ New empty loottable...###{Id}ndNewLT0", new Vector2(200, 24)))
                     BeginCreateEmptyLootTable(npcId, 0);
                 return;
             }
@@ -5400,7 +4014,7 @@ namespace VisualEQ.Views
             }
             if (_lootFetchedForLoottableId != loottableId || _lootData == null)
             {
-                ImGui.Text("Waiting for loot data…");
+                ImGui.Text("Waiting for loot data...");
                 return;
             }
 
@@ -5414,7 +4028,7 @@ namespace VisualEQ.Views
             // so a mid-edit re-render reflects the latest keystroke.
             var effectiveTable = OverlayEffectiveLootTable(loottableId, table);
             var ltName = string.IsNullOrWhiteSpace(effectiveTable?.Name) ? "(unnamed)" : effectiveTable.Name;
-            ImGui.Text($"Loottable #{loottableId} — \"{ltName}\"");
+            ImGui.Text($"Loottable #{loottableId} - \"{ltName}\"");
             if (effectiveTable != null)
             {
                 if (editable)
@@ -5439,13 +4053,13 @@ namespace VisualEQ.Views
             // affects everyone).
             if (editable && data.UsageCount > 1)
             {
-                ImGui.Text("⚠ Shared — edits affect every NPC above.", new Vector4(0.95f, 0.75f, 0.25f, 1f));
+                ImGui.Text("! A change here changes the loot of all of them.", new Vector4(0.95f, 0.75f, 0.25f, 1f));
                 if (ImGui.Button($"Clone loottable for this NPC###{Id}ndCloneLT{loottableId}", new Vector2(240, 22)))
                     BeginCloneLootTable(loottableId, table?.Name, data.UsageCount, npcId);
             }
             if (editable)
             {
-                if (ImGui.Button($"+ New empty loottable…###{Id}ndNewLT{loottableId}", new Vector2(200, 22)))
+                if (ImGui.Button($"+ New empty loottable...###{Id}ndNewLT{loottableId}", new Vector2(200, 22)))
                     BeginCreateEmptyLootTable(npcId, loottableId);
             }
             ImGui.Separator();
@@ -5464,7 +4078,7 @@ namespace VisualEQ.Views
             if (editable)
             {
                 ImGui.Separator();
-                if (ImGui.Button($"+ Add lootdrop to loottable…###{Id}ndAddLD{loottableId}", new Vector2(220, 24)))
+                if (ImGui.Button($"+ Add lootdrop to loottable...###{Id}ndAddLD{loottableId}", new Vector2(220, 24)))
                 {
                     var factory = _view.Controller.DbFactory;
                     if (factory != null)
@@ -5490,8 +4104,8 @@ namespace VisualEQ.Views
                             });
                     }
                 }
-                ImGui.SameLine();
-                if (ImGui.Button($"+ New empty lootdrop…###{Id}ndNewLD{loottableId}", new Vector2(200, 24)))
+                Beside(200f);
+                if (ImGui.Button($"+ New empty lootdrop...###{Id}ndNewLD{loottableId}", new Vector2(200, 24)))
                     BeginCreateEmptyLootDrop(loottableId);
             }
         }
@@ -5506,7 +4120,7 @@ namespace VisualEQ.Views
                 : new List<VisualEQ.Database.Models.LootDropEntry>();
             var effectiveItems = ComputeEffectiveLootDropEntries(entry.LootdropId, items);
 
-            var header = $"{dropName} (#{entry.LootdropId})  — {effectiveItems.Count} item(s), prob {entry.Probability:0.##}%###{Id}ndLD{entry.LootdropId}";
+            var header = $"{dropName} (#{entry.LootdropId})  - {effectiveItems.Count} item(s), prob {entry.Probability:0.##}%###{Id}ndLD{entry.LootdropId}";
             if (!ImGui.CollapsingHeader(header, 0)) return;
 
             // Slice 6c — per-lootdrop shared-warning + clone button. The
@@ -5520,7 +4134,7 @@ namespace VisualEQ.Views
 
             if (editable && lootdropUsage > 1)
             {
-                ImGui.Text($"  ⚠ Shared with {lootdropUsage - 1} other loottable(s) — item edits affect them all.",
+                ImGui.Text($"  ! Shared with {lootdropUsage - 1} other loottable(s) - item edits affect them all.",
                     new Vector4(0.95f, 0.75f, 0.25f, 1f));
                 if (ImGui.Button($"  Clone lootdrop for this loottable###{Id}ndCloneLD{entry.LootdropId}", new Vector2(260, 22)))
                     BeginCloneLootDrop(entry.LootdropId, dropName, lootdropUsage, loottableId);
@@ -5568,7 +4182,7 @@ namespace VisualEQ.Views
 
             if (editable)
             {
-                if (ImGui.Button($"+ Add item to lootdrop…###{Id}ndAddIt{entry.LootdropId}", new Vector2(200, 22)))
+                if (ImGui.Button($"+ Add item to lootdrop...###{Id}ndAddIt{entry.LootdropId}", new Vector2(200, 22)))
                 {
                     var factory = _view.Controller.DbFactory;
                     if (factory != null)
@@ -5625,14 +4239,14 @@ namespace VisualEQ.Views
                 ref multF, 0f, 0f, 0f, "%.0f", 1f);
             NsimGui.CimguiRaw.igPopItemWidth();
 
-            ImGui.SameLine();
+            Beside(85f);
             var probF = entry.Probability;
             NsimGui.CimguiRaw.igPushItemWidth(65f);
             var probChanged = ImGui.DragFloat($"%##{Id}lteP{loottableId}_{entry.LootdropId}",
                 ref probF, 0f, 0f, 100f, "%.2f", 1f);
             NsimGui.CimguiRaw.igPopItemWidth();
 
-            ImGui.SameLine();
+            Beside(130f);
             var removePressed = ImGui.Button($"Remove lootdrop##{Id}lteX{loottableId}_{entry.LootdropId}", new Vector2(130, 22));
 
             if (minDropChanged || dropLimChanged || multChanged || probChanged)
@@ -5677,7 +4291,7 @@ namespace VisualEQ.Views
             float xChance, float xMult, float xEqp, float xRemove, bool editable)
         {
             var itemName = string.IsNullOrWhiteSpace(it.ItemName) ? "?" : it.ItemName;
-            ImGui.Text($"  {itemName} (#{it.ItemId})");
+            Cut($"  {itemName} (#{it.ItemId})", xChance - 6f);
 
             if (!editable)
             {
@@ -5825,7 +4439,7 @@ namespace VisualEQ.Views
             VisualEQ.Database.Models.NpcFactionSet effective)
         {
             var setName = string.IsNullOrWhiteSpace(effective.Name) ? "(unnamed set)" : effective.Name;
-            ImGui.Text($"Set #{npcFactionId} — \"{setName}\"");
+            ImGui.Text($"Set #{npcFactionId} - \"{setName}\"");
 
             // Primary faction row: read-only label + Change / Clear buttons.
             var primaryText = effective.PrimaryFaction == 0
@@ -5834,7 +4448,7 @@ namespace VisualEQ.Views
                     ? $"{effective.PrimaryFactionName} (#{effective.PrimaryFaction})"
                     : $"? (#{effective.PrimaryFaction})");
             ImGui.Text($"Primary faction: {primaryText}");
-            ImGui.SameLine();
+            Beside(150f);
             if (ImGui.Button($"Change###{Id}nfPfBtn{npcFactionId}", new Vector2(80, 22)))
             {
                 var currentPf = effective.PrimaryFaction;
@@ -5877,7 +4491,7 @@ namespace VisualEQ.Views
             }
 
             // Slice 7b — open the pop-out browser for cross-NPC set management.
-            if (ImGui.Button($"Manage faction sets…###{Id}nfMgr{npcFactionId}", new Vector2(180, 22)))
+            if (ImGui.Button($"Manage faction sets...###{Id}nfMgr{npcFactionId}", new Vector2(180, 22)))
                 BeginManageFactionSets(npcId, npcFactionId);
         }
 
@@ -5925,21 +4539,21 @@ namespace VisualEQ.Views
             ImGui.Text("Cash:");
             ImGui.SameLine();
             var minF = (float)effective.MinCash;
-            NsimGui.CimguiRaw.igPushItemWidth(80f);
+            NsimGui.CimguiRaw.igPushItemWidth(66f);
             var minChanged = ImGui.DragFloat($"min##{Id}lthMin{loottableId}",
                 ref minF, 0f, 0f, 0f, "%.0f", 1f);
             NsimGui.CimguiRaw.igPopItemWidth();
 
             ImGui.SameLine();
             var maxF = (float)effective.MaxCash;
-            NsimGui.CimguiRaw.igPushItemWidth(80f);
+            NsimGui.CimguiRaw.igPushItemWidth(66f);
             var maxChanged = ImGui.DragFloat($"max##{Id}lthMax{loottableId}",
                 ref maxF, 0f, 0f, 0f, "%.0f", 1f);
             NsimGui.CimguiRaw.igPopItemWidth();
 
             ImGui.SameLine();
             var avgF = (float)effective.AvgCoin;
-            NsimGui.CimguiRaw.igPushItemWidth(80f);
+            NsimGui.CimguiRaw.igPushItemWidth(66f);
             var avgChanged = ImGui.DragFloat($"avg##{Id}lthAvg{loottableId}",
                 ref avgF, 0f, 0f, 0f, "%.0f", 1f);
             NsimGui.CimguiRaw.igPopItemWidth();
@@ -6348,7 +4962,7 @@ namespace VisualEQ.Views
             const float dlgH = 480f;
             // FirstUseEver so a user-dragged position sticks across re-opens
             // during a session — see NpcPickerDialog for the rationale.
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
+            var pos = new Vector2((Screen(gui).X - dlgW) / 2, (Screen(gui).Y - dlgH) / 2);
             ImGui.SetNextWindowPos(pos, Condition.FirstUseEver, Vector2.Zero);
             ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.FirstUseEver);
 
@@ -6501,7 +5115,7 @@ namespace VisualEQ.Views
         {
             const float dlgW = 500f;
             const float dlgH = 240f;
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
+            var pos = new Vector2((Screen(gui).X - dlgW) / 2, (Screen(gui).Y - dlgH) / 2);
 
             ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
             ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.Always);
@@ -6516,17 +5130,17 @@ namespace VisualEQ.Views
             {
                 ImGui.Text($"Clone loottable \"{_cloneConfirmSourceName}\" (#{_cloneConfirmSourceId})?");
                 ImGui.Separator();
-                ImGui.Text($"A copy of this loottable and all its lootdrops will be created.");
-                ImGui.Text($"This NPC will be re-pointed to the new loottable (buffered — commit to save).");
-                ImGui.Text($"The other {System.Math.Max(0, _cloneConfirmSourceUsage - 1)} NPC(s) sharing this loottable will continue to use the original.");
+                SavedAtOnce();
+                ImGui.TextWrapped("This NPC uses it once you save.");
+                ImGui.TextWrapped($"The other {System.Math.Max(0, _cloneConfirmSourceUsage - 1)} NPC(s) that share it keep the original.");
             }
             else
             {
                 ImGui.Text($"Clone lootdrop \"{_cloneConfirmSourceName}\" (#{_cloneConfirmSourceId})?");
                 ImGui.Separator();
-                ImGui.Text($"A copy of this lootdrop (with all its items) will be created.");
-                ImGui.Text($"This loottable's entry will be re-pointed to the clone immediately.");
-                ImGui.Text($"The other {System.Math.Max(0, _cloneConfirmSourceUsage - 1)} loottable(s) sharing this lootdrop will continue to use the original.");
+                SavedAtOnce();
+                ImGui.TextWrapped("This loot table uses the copy.");
+                ImGui.TextWrapped($"The other {System.Math.Max(0, _cloneConfirmSourceUsage - 1)} loot table(s) that share it keep the original.");
             }
 
             // Reap the in-flight task and apply the follow-up.
@@ -6551,7 +5165,7 @@ namespace VisualEQ.Views
             if (_cloneError != null)
                 ImGui.Text($"Error: {_cloneError}", new Vector4(0.95f, 0.35f, 0.25f, 1f));
             else if (_cloneTask != null)
-                ImGui.Text("Cloning…");
+                ImGui.Text("Cloning...");
 
             ImGui.Separator();
             var busy = _cloneTask != null;
@@ -6659,7 +5273,7 @@ namespace VisualEQ.Views
             const float dlgW = 460f;
             // Loottable modal grows to fit the extra cash inputs; lootdrop stays compact.
             float dlgH = _createEmptyKind == "loottable" ? 320f : 210f;
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
+            var pos = new Vector2((Screen(gui).X - dlgW) / 2, (Screen(gui).Y - dlgH) / 2);
 
             ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
             ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.Always);
@@ -6697,10 +5311,10 @@ namespace VisualEQ.Views
                 ImGui.DragFloat($"avg coin###{Id}ceAvg", ref _createEmptyAvgCoin, 0f, 0f, 0f, "%.0f", 1f);
                 NsimGui.CimguiRaw.igPopItemWidth();
                 ImGui.Separator();
-                ImGui.Text("This NPC will be re-pointed to the new loottable (buffered — commit to save).");
+                ImGui.TextWrapped("The empty table is written to the database at once; this NPC uses it once you save.");
             }
             else
-                ImGui.Text("The new lootdrop will be added to this loottable (buffered — commit to save).");
+                ImGui.TextWrapped("The empty drop is written to the database at once; this loot table uses it once you save.");
 
             // Reap in-flight task.
             if (_createEmptyTask != null && _createEmptyTask.IsCompleted)
@@ -6724,7 +5338,7 @@ namespace VisualEQ.Views
             if (_createEmptyError != null)
                 ImGui.Text($"Error: {_createEmptyError}", new Vector4(0.95f, 0.35f, 0.25f, 1f));
             else if (_createEmptyTask != null)
-                ImGui.Text("Creating…");
+                ImGui.Text("Creating...");
 
             ImGui.Separator();
             var busy = _createEmptyTask != null;
@@ -6754,7 +5368,7 @@ namespace VisualEQ.Views
             }
             else
             {
-                ImGui.Text(busy ? "(waiting for DB…)" : "(name required)");
+                ImGui.Text(busy ? "(waiting for DB...)" : "(name required)");
             }
             ImGui.SameLine();
             if (ImGui.Button($"Cancel###{Id}ceX", new Vector2(120, 28)))
@@ -6826,11 +5440,15 @@ namespace VisualEQ.Views
             _duplicateTask          = null;
         }
 
+        // These few don't wait for Save.
+        static void SavedAtOnce() =>
+            Look.Wrapped("The copy is written to the database at once, not when you save. Undo can't remove it.", Look.Orange);
+
         void RenderDuplicateConfirmDialog(Gui gui)
         {
             const float dlgW = 520f;
             const float dlgH = 260f;
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
+            var pos = new Vector2((Screen(gui).X - dlgW) / 2, (Screen(gui).Y - dlgH) / 2);
 
             ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
             ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.Always);
@@ -6841,24 +5459,13 @@ namespace VisualEQ.Views
 
             ImGui.BeginWindow($"###{Id}DupCfmDlg", flags);
 
-            ImGui.Text($"Duplicate NPC \"{_duplicateConfirmSourceName}\" (#{_duplicateConfirmSourceNpcId})?");
+            ImGui.Text($"Make a copy of {Pretty(_duplicateConfirmSourceName)} (NPC {_duplicateConfirmSourceNpcId})?");
             ImGui.Separator();
-            ImGui.Text($"A copy of this npc_types row will be created (name suffixed with \" (clone)\").");
-            ImGui.Text($"This spawn (spawngroup #{_duplicateConfirmSpawnGroupId}) will point at the clone.");
-            var others = System.Math.Max(0, _duplicateConfirmUsage - 1);
-            if (others > 0)
-            {
-                ImGui.Text($"The other {others} spawn entr{(others == 1 ? "y" : "ies")} using the source keep pointing at it.");
-            }
-            else
-            {
-                // usage <= 1 means this spawn is the only user — duplicating
-                // will leave the source npc_types row unreferenced. Not broken
-                // (unreferenced rows cost nothing), just wasteful. Users may
-                // still want this as a "clone as template" flow.
-                ImGui.Text("Note: this NPC has no other spawn entries — the source row will be left orphaned.",
-                    new Vector4(0.95f, 0.75f, 0.25f, 1f));
-            }
+            ImGui.TextWrapped("This spawn gets the copy, and so do the others of its spawn group, if it has any. " +
+                "Everywhere else, the original stays.");
+            if (_duplicateConfirmUsage <= 1)
+                ImGui.TextWrapped("Nothing else uses this NPC, so the original will be left unused.");
+            SavedAtOnce();
 
             // Reap async result. Task returns the new npc id after BOTH
             // DuplicateAsync and RepointSpawnEntryAsync have committed.
@@ -6883,7 +5490,7 @@ namespace VisualEQ.Views
             if (_duplicateError != null)
                 ImGui.Text($"Error: {_duplicateError}", new Vector4(0.95f, 0.35f, 0.25f, 1f));
             else if (_duplicateTask != null)
-                ImGui.Text("Duplicating…");
+                ImGui.Text("Duplicating...");
 
             ImGui.Separator();
             var busy = _duplicateTask != null;
@@ -6985,7 +5592,7 @@ namespace VisualEQ.Views
         {
             const float dlgW = 560f;
             float dlgH = _factionMgrCreateFormOpen ? 620f : 500f;
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
+            var pos = new Vector2((Screen(gui).X - dlgW) / 2, (Screen(gui).Y - dlgH) / 2);
 
             ImGui.SetNextWindowPos(pos, Condition.Always, Vector2.Zero);
             ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.Always);
@@ -7023,7 +5630,7 @@ namespace VisualEQ.Views
 
             var items = cache.GetItems(VisualEQ.SpawnSystem.ReferenceDataCache.Table.NpcFaction);
 
-            ImGui.Text("Filter (id or name substring):");
+            ImGui.Text("Search by number or name:");
             ImGui.InputText($"###{Id}fmF", _factionMgrFilterBuf, (uint)_factionMgrFilterBuf.Length, InputTextFlags.Default, null);
             var filter = ReadBuffer(_factionMgrFilterBuf).Trim();
 
@@ -7095,12 +5702,12 @@ namespace VisualEQ.Views
             // same window rather than as a nested modal.
             if (!_factionMgrCreateFormOpen)
             {
-                if (ImGui.Button($"+ New faction set…###{Id}fmNewOpen", new Vector2(180, 24)))
+                if (ImGui.Button($"+ New faction set...###{Id}fmNewOpen", new Vector2(180, 24)))
                     _factionMgrCreateFormOpen = true;
             }
             else
             {
-                ImGui.Text("Create new faction set:");
+                ImGui.Text("Create new faction set (written to the database at once):");
                 ImGui.Text("Name:");
                 ImGui.InputText($"###{Id}fmNewName", _factionMgrCreateNameBuf, (uint)_factionMgrCreateNameBuf.Length, InputTextFlags.Default, null);
                 var newName = ReadBuffer(_factionMgrCreateNameBuf).Trim();
@@ -7157,7 +5764,7 @@ namespace VisualEQ.Views
                 if (_factionMgrCreateError != null)
                     ImGui.Text($"Error: {_factionMgrCreateError}", new Vector4(0.95f, 0.35f, 0.25f, 1f));
                 else if (_factionMgrCreateTask != null)
-                    ImGui.Text("Creating…");
+                    ImGui.Text("Creating...");
 
                 var busy = _factionMgrCreateTask != null;
                 var canCreate = !busy && !string.IsNullOrWhiteSpace(newName);
@@ -7181,7 +5788,7 @@ namespace VisualEQ.Views
                 }
                 else if (!canCreate)
                 {
-                    ImGui.Text(busy ? "(waiting for DB…)" : "(name required)");
+                    ImGui.Text(busy ? "(waiting for DB...)" : "(name required)");
                 }
                 ImGui.SameLine();
                 if (ImGui.Button($"Cancel new###{Id}fmNewX", new Vector2(120, 24)))
@@ -7198,7 +5805,7 @@ namespace VisualEQ.Views
             // FirstUseEver — see NpcPickerDialog rationale. FK pickers get re-
             // opened often during faction / loot editing, so remembering the
             // user's dragged position is a real win here.
-            var pos = new Vector2((gui.Dimensions.X - dlgW) / 2, (gui.Dimensions.Y - dlgH) / 2);
+            var pos = new Vector2((Screen(gui).X - dlgW) / 2, (Screen(gui).Y - dlgH) / 2);
             ImGui.SetNextWindowPos(pos, Condition.FirstUseEver, Vector2.Zero);
             ImGui.SetNextWindowSize(new Vector2(dlgW, dlgH), Condition.FirstUseEver);
 
@@ -7246,7 +5853,7 @@ namespace VisualEQ.Views
             }
 
             var items = cache.GetItems(_fkPickerTable);
-            ImGui.Text("Filter (id or name substring):");
+            ImGui.Text("Search by number or name:");
             ImGui.InputText($"###{Id}fkF", _fkPickerFilterBuf, (uint)_fkPickerFilterBuf.Length, InputTextFlags.Default, null);
             var filter = ReadBuffer(_fkPickerFilterBuf).Trim();
 
@@ -7363,371 +5970,6 @@ namespace VisualEQ.Views
                            .ToArray();
             values = pairs.Select(p => p.Id).ToArray();
             labels = pairs.Select(p => $"{p.Label} ({p.Id})").ToArray();
-        }
-
-        void RenderNpcDetailsBody(VisualEQ.Database.Models.NpcTypeFull n, bool editable)
-        {
-            var npcId = n.Id;
-
-            // ── Identity ───────────────────────────────────────────
-            ImGui.Text($"[id {n.Id}]");
-
-            // Slice 7a — shared-record indicator + Ctrl+D duplicate. Usage > 1
-            // means edits here silently affect every other spawn using this
-            // npc_types row. The Duplicate button clones the row and repoints
-            // THIS spawn's spawnentry so subsequent edits scope to it alone.
-            var usageReady = _npcUsageFetchedForId == npcId;
-            if (usageReady)
-            {
-                if (_npcUsageCount > 1)
-                    ImGui.Text($"⚠ Used by {_npcUsageCount} spawn entr{(_npcUsageCount == 1 ? "y" : "ies")} — edits affect them all.",
-                        new Vector4(0.95f, 0.75f, 0.25f, 1f));
-                else
-                    ImGui.Text($"Used by {_npcUsageCount} spawn entr{(_npcUsageCount == 1 ? "y" : "ies")}.");
-            }
-            else
-            {
-                LoadingText("Usage");
-            }
-
-            if (editable)
-            {
-                // Button-only (no hotkey): Ctrl+D is already bound to spawn2
-                // row duplication in EngineCore. Two separate operations —
-                // this one clones the npc_types row + re-points THIS spawn's
-                // spawnentry so subsequent edits scope to it alone.
-                if (ImGui.Button($"Duplicate NPC (for this spawn)###{Id}ndDup{npcId}", new Vector2(240, 22)))
-                    RequestDuplicateForSelectedSpawn(npcId, n.Name);
-            }
-
-            NpcText(npcId, "name", "Name", _npcNameBuf, () => n.Name, v => n.Name = v, editable);
-            NpcText(npcId, "lastname", "Last name", _npcLastNameBuf, () => n.LastName, v => n.LastName = v, editable);
-            NpcInt(npcId, "level", "Level", () => n.Level, v => n.Level = v, editable, 1, 127);
-            NpcEnumCombo(npcId, "race",     "Race",      () => n.Race,     v => n.Race     = v, _npcRaceVals,     _npcRaceLabels,     editable);
-            NpcEnumCombo(npcId, "class",    "Class",     () => n.Class,    v => n.Class    = v, _npcClassVals,    _npcClassLabels,    editable);
-            NpcEnumCombo(npcId, "bodytype", "Body type", () => n.BodyType, v => n.BodyType = v, _npcBodyTypeVals, _npcBodyTypeLabels, editable);
-            NpcEnumCombo(npcId, "gender", "Gender", () => n.Gender, v => n.Gender = v,
-                _npcGenderVals, _npcGenderLabels, editable);
-            NpcFloat(npcId, "size", "Size", () => n.Size, v => n.Size = v, editable);
-
-            // Sub-sections wrapped in CollapsingHeader so the sidebar's scrollable
-            // content stays under ImGui.NET 0.4.6's ~one-page scroll cap. Defaults
-            // biased toward the fields OPs edit most (Combat, Visual, Special abilities);
-            // the noisier full-schema sections start collapsed.
-
-            // ── Combat ─────────────────────────────────────────────
-            // 3-column grid @ 115px cell pitch (fits 380px default sidebar); labels
-            // shortened to survive tight cells ("Min damage"→"Min dmg", "Attack
-            // delay"→"Atk delay", "HP regen (per tick)"→"HP/tick", etc.). Field
-            // IDs unchanged so undo history + activation slots stay consistent.
-            if (ImGui.CollapsingHeader($"Combat###{Id}ndCombat", 0))
-            {
-            const float CombatCell  = 115f;
-            const float CombatInput = 48f;
-            NpcLongInline(npcId, "hp",   "HP",   () => n.Hp,   v => n.Hp   = v, editable, CombatInput);
-            ImGui.SameLine(CombatCell);
-            NpcLongInline(npcId, "mana", "Mana", () => n.Mana, v => n.Mana = v, editable, CombatInput);
-            ImGui.SameLine(CombatCell * 2);
-            NpcIntInline (npcId, "AC",   "AC",   () => n.Ac,   v => n.Ac   = v, editable, CombatInput);
-
-            NpcIntInline(npcId, "ATK",  "ATK",   () => n.Atk,       v => n.Atk       = v, editable, CombatInput);
-            ImGui.SameLine(CombatCell);
-            NpcIntInline(npcId, "Accuracy",  "Accur", () => n.Accuracy,  v => n.Accuracy  = v, editable, CombatInput);
-            ImGui.SameLine(CombatCell * 2);
-            NpcIntInline(npcId, "Avoidance", "Avoid", () => n.Avoidance, v => n.Avoidance = v, editable, CombatInput);
-
-            NpcIntInline(npcId, "mindmg", "Min dmg", () => n.MinDmg, v => n.MinDmg = v, editable, CombatInput, 0);
-            ImGui.SameLine(CombatCell);
-            NpcIntInline(npcId, "maxdmg", "Max dmg", () => n.MaxDmg, v => n.MaxDmg = v, editable, CombatInput, 0);
-            ImGui.SameLine(CombatCell * 2);
-            NpcIntInline(npcId, "attack_delay", "Atk dly", () => n.AttackDelay, v => n.AttackDelay = v, editable, CombatInput, 0);
-
-            NpcIntInline  (npcId, "attack_count", "Atk cnt", () => n.AttackCount, v => n.AttackCount = v, editable, CombatInput);
-            ImGui.SameLine(CombatCell);
-            NpcFloatInline(npcId, "attack_speed", "Atk spd", () => n.AttackSpeed, v => n.AttackSpeed = v, editable, CombatInput);
-            ImGui.SameLine(CombatCell * 2);
-            NpcIntInline  (npcId, "slow_mitigation", "Slow mit", () => n.SlowMitigation, v => n.SlowMitigation = v, editable, CombatInput);
-
-            NpcIntInline (npcId, "heroic_strikethrough", "Heroic ST", () => n.HeroicStrikethrough, v => n.HeroicStrikethrough = v, editable, CombatInput);
-            ImGui.SameLine(CombatCell);
-            NpcLongInline(npcId, "hp_regen_rate",        "HP/tick",   () => n.HpRegenRate,         v => n.HpRegenRate         = v, editable, CombatInput);
-            ImGui.SameLine(CombatCell * 2);
-            NpcLongInline(npcId, "hp_regen_per_second",  "HP/sec",    () => n.HpRegenPerSecond,    v => n.HpRegenPerSecond    = v, editable, CombatInput);
-
-            NpcLongInline(npcId, "mana_regen_rate",      "Mana/tick", () => n.ManaRegenRate,       v => n.ManaRegenRate       = v, editable, CombatInput);
-            }
-
-            // ── Attributes (Stats + Resistances) ───────────────────
-            // 4-column grid @ 88px cell pitch. Merged from two separate headers
-            // (Stats + Resistances) since both are short-label int fields with
-            // identical widget shape — the merge shaves a whole click and heading
-            // line. DefaultOpen after compaction: 14 fields in 4 rows is cheap
-            // to show. Field IDs unchanged so undo history keeps working.
-            if (ImGui.CollapsingHeader($"Attributes###{Id}ndStats", 0))
-            {
-            const float AttrCell  = 88f;
-            const float AttrInput = 40f;
-            NpcIntInline(npcId, "STR",  "STR", () => n.Str,  v => n.Str  = v, editable, AttrInput, 0);
-            ImGui.SameLine(AttrCell);
-            NpcIntInline(npcId, "STA",  "STA", () => n.Sta,  v => n.Sta  = v, editable, AttrInput, 0);
-            ImGui.SameLine(AttrCell * 2);
-            NpcIntInline(npcId, "DEX",  "DEX", () => n.Dex,  v => n.Dex  = v, editable, AttrInput, 0);
-            ImGui.SameLine(AttrCell * 3);
-            NpcIntInline(npcId, "AGI",  "AGI", () => n.Agi,  v => n.Agi  = v, editable, AttrInput, 0);
-
-            NpcIntInline(npcId, "_INT", "INT", () => n.Int_, v => n.Int_ = v, editable, AttrInput, 0);
-            ImGui.SameLine(AttrCell);
-            NpcIntInline(npcId, "WIS",  "WIS", () => n.Wis,  v => n.Wis  = v, editable, AttrInput, 0);
-            ImGui.SameLine(AttrCell * 2);
-            NpcIntInline(npcId, "CHA",  "CHA", () => n.Cha,  v => n.Cha  = v, editable, AttrInput, 0);
-
-            NpcIntInline(npcId, "MR", "MR", () => n.MR, v => n.MR = v, editable, AttrInput);
-            ImGui.SameLine(AttrCell);
-            NpcIntInline(npcId, "CR", "CR", () => n.CR, v => n.CR = v, editable, AttrInput);
-            ImGui.SameLine(AttrCell * 2);
-            NpcIntInline(npcId, "DR", "DR", () => n.DR, v => n.DR = v, editable, AttrInput);
-            ImGui.SameLine(AttrCell * 3);
-            NpcIntInline(npcId, "FR", "FR", () => n.FR, v => n.FR = v, editable, AttrInput);
-
-            NpcIntInline(npcId, "PR", "PR", () => n.PR, v => n.PR = v, editable, AttrInput);
-            ImGui.SameLine(AttrCell);
-            NpcIntInline(npcId, "Corrup", "Corr", () => n.Corrup, v => n.Corrup = v, editable, AttrInput);
-            ImGui.SameLine(AttrCell * 2);
-            NpcIntInline(npcId, "PhR",    "PhR",  () => n.PhR,    v => n.PhR    = v, editable, AttrInput, 0);
-            }
-
-            // ── Visual ─────────────────────────────────────────────
-            // Texture / helm / face are the "live preview" trio — editing any of them
-            // triggers Controller.RefreshNpcVisualForNpc which cache-swaps the AniModel
-            // on every scene instance backed by this npc_types row. Focusing any of
-            // these fields also auto-frames the camera (see HandleNpcActivation).
-            if (ImGui.CollapsingHeader($"Visual###{Id}ndVis", 0))
-            {
-            const float VisualCell  = 120f;
-            const float VisualInput = 44f;
-            NpcIntInline(npcId, "texture",     "Body", () => n.Texture,     v => n.Texture     = v, editable, VisualInput, 0, 15);
-            ImGui.SameLine(VisualCell);
-            NpcIntInline(npcId, "helmtexture", "Helm", () => n.HelmTexture, v => n.HelmTexture = v, editable, VisualInput, 0, 15);
-            ImGui.SameLine(VisualCell * 2);
-            NpcIntInline(npcId, "face",        "Face", () => n.Face,        v => n.Face        = v, editable, VisualInput, 0, 15);
-
-            // Cosmetic / luclin / drakkin fields — not wired into the live-preview
-            // refresh (RaceModelMapper doesn't consult them for the Trilogy client this
-            // editor targets). Nested behind a TreeNode so they don't dominate the
-            // panel when unused; opens with a click when a Luclin-era fork needs
-            // them for reference. TreeNode not nested CollapsingHeader — the latter
-            // renders poorly nested in ImGui.NET 0.4.6.
-            if (ImGui.TreeNode($"Cosmetic / Luclin / Drakkin (read-only)###{Id}ndVisMore"))
-            {
-                ImGui.Text($"Extra: arm {n.ArmTexture}  bracer {n.BracerTexture}  hand {n.HandTexture}  leg {n.LegTexture}  feet {n.FeetTexture}");
-                ImGui.Text($"Weapons: d_melee1 {n.DMeleeTexture1}   d_melee2 {n.DMeleeTexture2}   ammo {n.AmmoIdfile ?? ""}");
-                ImGui.Text($"Melee types: prim {SpawnInfoLookups.MeleeTypeName(n.PrimMeleeType)} ({n.PrimMeleeType})  sec {SpawnInfoLookups.MeleeTypeName(n.SecMeleeType)} ({n.SecMeleeType})  ranged {SpawnInfoLookups.MeleeTypeName(n.RangedType)} ({n.RangedType})");
-                ImGui.Text($"Model {n.Model}   HerosForge {n.HerosForgeModel}   Light {n.Light}");
-                ImGui.Text($"Luclin: hair {n.LuclinHairstyle}/{n.LuclinHaircolor}   eyes {n.LuclinEyecolor}/{n.LuclinEyecolor2}   beard {n.LuclinBeard}/{n.LuclinBeardcolor}");
-                ImGui.Text($"Drakkin: heritage {n.DrakkinHeritage}  tattoo {n.DrakkinTattoo}  details {n.DrakkinDetails}");
-                ImGui.Text($"Armor tint: id {n.ArmortintId}   RGB ({n.ArmortintRed},{n.ArmortintGreen},{n.ArmortintBlue})");
-                ImGui.TreePop();
-            }
-            }
-
-            // ── AI & Behavior ──────────────────────────────────────
-            // Numeric fields packed into 3-col grids (matching Combat) and a
-            // 4-col grid for the four "See" detection flags. Combos + checkbox
-            // + rare_spawn (nullable) stay on their own lines — they're wider
-            // widgets whose layout doesn't align cleanly with the numeric grid.
-            if (ImGui.CollapsingHeader($"AI & Behavior###{Id}ndAI", 0))
-            {
-            const float AiCell  = 120f;
-            const float AiInput = 50f;
-
-            NpcIntInline(npcId, "aggroradius",  "Aggro rad",  () => n.AggroRadius,  v => n.AggroRadius  = v, editable, AiInput, 0);
-            ImGui.SameLine(AiCell);
-            NpcIntInline(npcId, "assistradius", "Assist rad", () => n.AssistRadius, v => n.AssistRadius = v, editable, AiInput, 0);
-            ImGui.SameLine(AiCell * 2);
-            NpcIntInline(npcId, "npc_aggro",    "npc_aggro",  () => n.NpcAggro,     v => n.NpcAggro     = v, editable, AiInput);
-
-            NpcFloatInline(npcId, "runspeed",   "Run spd",  () => n.Runspeed,  v => n.Runspeed  = v, editable, AiInput);
-            ImGui.SameLine(AiCell);
-            NpcIntInline  (npcId, "walkspeed",  "Walk spd", () => n.Walkspeed, v => n.Walkspeed = v, editable, AiInput, 0);
-            ImGui.SameLine(AiCell * 2);
-            NpcIntInline  (npcId, "underwater", "Undwtr",   () => n.Underwater, v => n.Underwater = v, editable, AiInput);
-
-            NpcIntInline(npcId, "spawn_limit", "Sp limit", () => n.SpawnLimit, v => n.SpawnLimit = v, editable, AiInput, 0);
-            ImGui.SameLine(AiCell);
-            NpcIntInline(npcId, "qglobal",     "Qglobal",  () => n.Qglobal,    v => n.Qglobal    = v, editable, AiInput);
-            ImGui.SameLine(AiCell * 2);
-            NpcIntInline(npcId, "emoteid",     "Emote id", () => n.EmoteId,    v => n.EmoteId    = v, editable, AiInput);
-
-            // "See" detection block — 4 tiny int fields, one row.
-            const float SeeCell  = 88f;
-            const float SeeInput = 38f;
-            NpcIntInline(npcId, "see_invis",         "See inv",   () => n.SeeInvis,        v => n.SeeInvis        = v, editable, SeeInput);
-            ImGui.SameLine(SeeCell);
-            NpcIntInline(npcId, "see_invis_undead",  "SeeInvU",   () => n.SeeInvisUndead,  v => n.SeeInvisUndead  = v, editable, SeeInput);
-            ImGui.SameLine(SeeCell * 2);
-            NpcIntInline(npcId, "see_hide",          "See hide",  () => n.SeeHide,         v => n.SeeHide         = v, editable, SeeInput);
-            ImGui.SameLine(SeeCell * 3);
-            NpcIntInline(npcId, "see_improved_hide", "SeeIHide",  () => n.SeeImprovedHide, v => n.SeeImprovedHide = v, editable, SeeInput);
-
-            // Wider widgets stay on their own rows.
-            NpcCheckbox(npcId, "always_aggro", "always_aggro", () => n.AlwaysAggro, v => n.AlwaysAggro = v, editable);
-            NpcEnumCombo(npcId, "stuck_behavior", "Stuck behavior",
-                () => n.StuckBehavior, v => n.StuckBehavior = v,
-                _npcStuckVals, _npcStuckLabels, editable);
-            NpcEnumCombo(npcId, "flymode", "Flymode",
-                () => n.Flymode, v => n.Flymode = v,
-                _npcFlymodeVals, _npcFlymodeLabels, editable);
-            NpcNullableIntInline(npcId, "rare_spawn", "Rare spawn", () => n.RareSpawn, v => n.RareSpawn = v, editable, 130f, 60f);
-            ImGui.Text("Flags");
-            // 2-column grid @ 170px cell pitch. Two columns (not three) because
-            // "unique_spawn_by_name" alone is ~150px wide; a 3rd column would
-            // regularly clip. Cell positions: 0 and FlagCell.
-            const float FlagCell = 170f;
-            NpcCheckbox(npcId, "findable",              "findable",              () => n.Findable,           v => n.Findable           = v, editable);
-            ImGui.SameLine(FlagCell);
-            NpcCheckbox(npcId, "trackable",             "trackable",             () => n.Trackable,          v => n.Trackable          = v, editable);
-
-            NpcCheckbox(npcId, "show_name",             "show_name",             () => n.ShowName,           v => n.ShowName           = v, editable);
-            ImGui.SameLine(FlagCell);
-            NpcCheckbox(npcId, "no_target_hotkey",      "no_target_hotkey",      () => n.NoTargetHotkey,     v => n.NoTargetHotkey     = v, editable);
-
-            NpcCheckbox(npcId, "untargetable",          "untargetable",          () => n.Untargetable,       v => n.Untargetable       = v, editable);
-            ImGui.SameLine(FlagCell);
-            NpcCheckbox(npcId, "raid_target",           "raid_target",           () => n.RaidTarget,         v => n.RaidTarget         = v, editable);
-
-            NpcCheckbox(npcId, "private_corpse",        "private_corpse",        () => n.PrivateCorpse,      v => n.PrivateCorpse      = v, editable);
-            ImGui.SameLine(FlagCell);
-            NpcCheckbox(npcId, "unique_spawn_by_name",  "unique_spawn_by_name",  () => n.UniqueSpawnByName,  v => n.UniqueSpawnByName  = v, editable);
-
-            NpcCheckbox(npcId, "unique_",               "unique",                () => n.Unique,             v => n.Unique             = v, editable);
-            ImGui.SameLine(FlagCell);
-            NpcCheckbox(npcId, "fixed",                 "fixed",                 () => n.Fixed,              v => n.Fixed              = v, editable);
-
-            NpcCheckbox(npcId, "ignore_despawn",        "ignore_despawn",        () => n.IgnoreDespawn,      v => n.IgnoreDespawn      = v, editable);
-            ImGui.SameLine(FlagCell);
-            NpcCheckbox(npcId, "isbot",                 "isbot",                 () => n.IsBot,              v => n.IsBot              = v, editable);
-
-            NpcCheckbox(npcId, "isquest",               "isquest",               () => n.IsQuest,            v => n.IsQuest            = v, editable);
-            ImGui.SameLine(FlagCell);
-            NpcCheckbox(npcId, "exclude",               "exclude",               () => n.Exclude,            v => n.Exclude            = v, editable);
-            }
-
-            // ── Special abilities (Slice 4 — friendly checkbox editor) ─────
-            if (ImGui.CollapsingHeader($"Special Abilities###{Id}ndSA", 0))
-            {
-            NpcSpecialAbilitiesEditor(npcId, () => n.SpecialAbilities, v => n.SpecialAbilities = v, editable);
-
-            // npcspecialattks is the legacy per-letter format (S=Summon, E=Enrage,
-            // R=Rampage, ...). Server auto-migrated it into special_abilities long ago
-            // (see database_update_manifest.cpp lines 184+). Kept read-only here — a
-            // fork that still writes to it can add editing later; the mainstream path
-            // is special_abilities.
-            ImGui.Text($"npcspecialattks (legacy): {(string.IsNullOrEmpty(n.NpcSpecialAttks) ? "(none)" : n.NpcSpecialAttks)}");
-            }
-
-            // ── References (typeahead pickers for the FK fields) ───
-            if (ImGui.CollapsingHeader($"References###{Id}ndRef", 0))
-            {
-            NpcIdPicker(npcId, "loottable_id",          "Loot table",
-                VisualEQ.SpawnSystem.ReferenceDataCache.Table.LootTable,
-                () => n.LoottableId, editable);
-            NpcIdPicker(npcId, "npc_faction_id",        "Faction set",
-                VisualEQ.SpawnSystem.ReferenceDataCache.Table.NpcFaction,
-                () => n.NpcFactionId, editable);
-            NpcIdPicker(npcId, "merchant_id",           "Merchant",
-                VisualEQ.SpawnSystem.ReferenceDataCache.Table.Merchant,
-                () => n.MerchantId, editable);
-            NpcIdPicker(npcId, "npc_spells_id",         "Spell set",
-                VisualEQ.SpawnSystem.ReferenceDataCache.Table.NpcSpellSet,
-                () => n.NpcSpellsId, editable);
-            NpcIdPicker(npcId, "npc_spells_effects_id", "Spell effects set",
-                VisualEQ.SpawnSystem.ReferenceDataCache.Table.NpcSpellEffectSet,
-                () => n.NpcSpellsEffectsId, editable);
-            NpcInt(npcId, "greed",                 "Greed",                 () => n.Greed,               v => n.Greed               = v, editable);
-            NpcInt(npcId, "alt_currency_id",       "Alt currency id",       () => n.AltCurrencyId,       v => n.AltCurrencyId       = v, editable);
-            NpcInt(npcId, "adventure_template_id", "Adventure template id", () => n.AdventureTemplateId, v => n.AdventureTemplateId = v, editable);
-            NpcNullableInt(npcId, "trap_template", "Trap template",         () => n.TrapTemplate,        v => n.TrapTemplate        = v, editable);
-            NpcInt(npcId, "faction_amount",        "Faction amount",        () => n.FactionAmount,       v => n.FactionAmount       = v, editable);
-            NpcCheckbox(npcId, "keeps_sold_items",     "keeps_sold_items",   () => n.KeepsSoldItems,     v => n.KeepsSoldItems     = v, editable);
-            NpcCheckbox(npcId, "is_parcel_merchant",   "is_parcel_merchant", () => n.IsParcelMerchant,   v => n.IsParcelMerchant   = v, editable);
-            NpcCheckbox(npcId, "multiquest_enabled",   "multiquest_enabled", () => n.MultiquestEnabled,  v => n.MultiquestEnabled  = v, editable);
-            NpcNullableInt(npcId, "skip_global_loot",  "Skip global loot",   () => n.SkipGlobalLoot,     v => n.SkipGlobalLoot     = v, editable);
-            }
-
-            // ── Faction entries (Slice 5 — inline edits over npc_faction_entries) ─
-            // Right after References so the just-picked faction set is visually close
-            // to its entries. Default-open because it's a common edit target.
-            if (ImGui.CollapsingHeader($"Faction entries###{Id}ndFacE", 0))
-            {
-                NpcFactionEntriesEditor(npcId, n.NpcFactionId, editable);
-            }
-
-            // ── Loot (Slice 6a — read-only 3-level view; CRUD in 6b) ──────
-            // Directly below Faction entries so the two "what happens when this
-            // NPC dies" sections sit together. Default-collapsed because a wide
-            // loottable can push everything else off-screen.
-            if (ImGui.CollapsingHeader($"Loot###{Id}ndLoot", 0))
-            {
-                NpcLootEditor(npcId, n.LoottableId, editable);
-            }
-
-            // ── Scaling ────────────────────────────────────────────
-            if (ImGui.CollapsingHeader($"Scaling###{Id}ndScale", 0))
-            {
-            NpcInt(npcId, "scalerate",  "Scale rate", () => n.Scalerate,  v => n.Scalerate  = v, editable);
-            NpcFloat(npcId, "spellscale", "Spell scale", () => n.Spellscale, v => n.Spellscale = v, editable, "F1");
-            NpcFloat(npcId, "healscale",  "Heal scale",  () => n.Healscale,  v => n.Healscale  = v, editable, "F1");
-            NpcInt(npcId, "exp_mod",    "Exp mod",   () => n.ExpMod,   v => n.ExpMod   = v, editable);
-            NpcInt(npcId, "maxlevel",   "Max level", () => n.Maxlevel, v => n.Maxlevel = v, editable, 0, 127);
-            }
-
-            // ── Charm overrides ────────────────────────────────────
-            // Inline layout: 7 fields on 7 rows instead of the block form's 14.
-            // Checkbox toggles set/null; when set, the value is edited in the
-            // 60px drag next to the label. Unset rows show a dim "(null)" so
-            // it's clear at a glance what's overridden vs. inheriting from the
-            // base stat.
-            if (ImGui.CollapsingHeader($"Charm overrides (null = use base stat)###{Id}ndCharm", 0))
-            {
-            const float CharmLabelWidth = 180f;
-            const float CharmInputWidth = 60f;
-            NpcNullableIntInline(npcId, "charm_ac",               "Charm AC",                () => n.CharmAc,               v => n.CharmAc               = v, editable, CharmLabelWidth, CharmInputWidth);
-            NpcNullableIntInline(npcId, "charm_atk",              "Charm ATK",               () => n.CharmAtk,              v => n.CharmAtk              = v, editable, CharmLabelWidth, CharmInputWidth);
-            NpcNullableIntInline(npcId, "charm_min_dmg",          "Charm min damage",        () => n.CharmMinDmg,           v => n.CharmMinDmg           = v, editable, CharmLabelWidth, CharmInputWidth);
-            NpcNullableIntInline(npcId, "charm_max_dmg",          "Charm max damage",        () => n.CharmMaxDmg,           v => n.CharmMaxDmg           = v, editable, CharmLabelWidth, CharmInputWidth);
-            NpcNullableIntInline(npcId, "charm_attack_delay",     "Charm attack delay",      () => n.CharmAttackDelay,      v => n.CharmAttackDelay      = v, editable, CharmLabelWidth, CharmInputWidth);
-            NpcNullableIntInline(npcId, "charm_accuracy_rating",  "Charm accuracy rating",   () => n.CharmAccuracyRating,   v => n.CharmAccuracyRating   = v, editable, CharmLabelWidth, CharmInputWidth);
-            NpcNullableIntInline(npcId, "charm_avoidance_rating", "Charm avoidance rating",  () => n.CharmAvoidanceRating,  v => n.CharmAvoidanceRating  = v, editable, CharmLabelWidth, CharmInputWidth);
-            }
-
-            // ── Provenance ─────────────────────────────────────────
-            if (ImGui.CollapsingHeader($"Provenance###{Id}ndProv", 0))
-            {
-            ImGui.Text($"Version {n.Version}   PEQ id {n.PeqId}");
-            }
-        }
-
-        void RenderModelEditorSection(int index)
-        {
-            RenderReorderHandles(index, "me");
-            if (!ImGui.CollapsingHeader($"Model Editor###{Id}me", 0))
-                return;
-
-            ImGui.Text(_view.SelectedModel != null
-                ? "Selected: Character Model"
-                : "No model selected — click on a model to select");
-
-            ImGui.Text("Position:");
-            ImGui.Text($"  X: {_view.PosX}");
-            ImGui.Text($"  Y: {_view.PosY}");
-            ImGui.Text($"  Z: {_view.PosZ}");
-
-            ImGui.Text("");
-            ImGui.Text("Controls:");
-            ImGui.Text("Left click: select model");
-            ImGui.Text("Left drag: move model");
-            ImGui.Text("Wheel while dragging: depth");
-            ImGui.Text("Models stick to surfaces below");
         }
     }
 }

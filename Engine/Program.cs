@@ -11,15 +11,15 @@ namespace VisualEQ.Engine
 {
     public class Program
     {
-        static readonly Dictionary<(string, string), int> ProgramCache = new Dictionary<(string, string), int>();
+        static readonly Dictionary<(string, string, string), int> ProgramCache = new Dictionary<(string, string, string), int>();
         static readonly Dictionary<string, int> ShaderCache = new Dictionary<string, int>();
         readonly int Id;
         readonly Dictionary<string, int> Locations = new Dictionary<string, int>();
         public static Program Current;
 
-        public Program(string vs, string fs)
+        public Program(string vs, string fs, string gs = null)
         {
-            var key = (vs, fs);
+            var key = (vs, fs, gs);
             if (ProgramCache.ContainsKey(key))
                 Id = ProgramCache[key];
             else
@@ -27,6 +27,7 @@ namespace VisualEQ.Engine
                 Id = GL.CreateProgram();
                 GL.AttachShader(Id, CompileShader(vs, ShaderType.VertexShader));
                 GL.AttachShader(Id, CompileShader(fs, ShaderType.FragmentShader));
+                if (gs != null) GL.AttachShader(Id, CompileShader(gs, ShaderType.GeometryShader));
                 GL.LinkProgram(Id);
 
                 GL.GetProgram(Id, GetProgramParameterName.LinkStatus, out var status);
