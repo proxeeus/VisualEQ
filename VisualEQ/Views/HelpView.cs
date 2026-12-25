@@ -17,7 +17,7 @@ namespace VisualEQ.Views
 
         public HelpView(Controller controller) : base(controller)
         {
-            _widget = new HelpWidget(controller.Engine);
+            _widget = new HelpWidget(controller);
         }
 
         public override void Setup(Gui gui) => gui.Add(_widget);
@@ -29,6 +29,7 @@ namespace VisualEQ.Views
     // visibility and reads live engine state each frame for the footer.
     internal class HelpWidget : BaseWidget
     {
+        private readonly Controller _controller;
         private readonly EngineCore _engine;
         private bool _visible;
         private bool _positioned;
@@ -39,9 +40,10 @@ namespace VisualEQ.Views
         // renders instead of the placeholder 1.0.0.
         private readonly string _version;
 
-        public HelpWidget(EngineCore engine)
+        public HelpWidget(Controller controller)
         {
-            _engine = engine;
+            _controller = controller;
+            _engine = controller.Engine;
             var asm = Assembly.GetExecutingAssembly();
             _version = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
                        ?? asm.GetName().Version?.ToString()
@@ -56,94 +58,89 @@ namespace VisualEQ.Views
 
             if (!_positioned)
             {
-                ImGui.SetNextWindowSize(new Vector2(460, 640), Condition.FirstUseEver);
-                ImGui.SetNextWindowPos(new Vector2(20, 60), Condition.FirstUseEver, Vector2.Zero);
+                ImGui.SetNextWindowSize(new Vector2(560, 600), Condition.FirstUseEver);
+                ImGui.SetNextWindowPos(new Vector2(400, 90), Condition.FirstUseEver, Vector2.Zero);
                 _positioned = true;
             }
 
-            ImGui.BeginWindow($"Cheat Sheet (F1 to close)###{Id}");
+            ImGui.BeginWindow($"Help (F1 to close)###{Id}");
 
-            SectionHeader("Camera");
-            Row("W A S D",      "Move camera (forward / left / back / right)");
-            Row("Arrow keys",   "Look up / down / left / right");
-            Row("Shift + WASD", "Move faster (~3.3× speed)");
-            Row("Space",        "Fly camera to cursor (raycast onto terrain)");
-            Row("Home",         "Reset camera Z to 1000 (bird's-eye)");
-            Row("F",            "Frame selected spawn (face-on, wall-aware)");
+            SectionHeader("How it works");
+            Line("1. Click something in the zone, or in a list on the left.");
+            Line("2. Change it on the right. The rows there open with a click. To change things, turn on Editing at the top.");
+            Line("3. Press \"Save to database\", at the bottom. Before that, nothing is saved, and Undo takes back your last change. Review shows them all.");
+            Line("4. Use #repop in game to see it.");
+            Line("Only copies of an NPC or its loot, and new empty loot tables, drops and faction sets, are written to the database at once.");
 
-            ImGui.Spacing();
-            SectionHeader("Keyboard");
-            Row("F1",           "Show / hide this cheat sheet");
-            Row("F8",           "Show / hide foliage (trees, pines, palms)");
-            Row("F9",           "Toggle back-face culling (regression aid)");
-            Row("F10",          "Return to main menu (prompts if unsaved)");
-            Row("L",            "Toggle deferred lighting pass");
-            Row("E",            "Toggle edit mode");
-            Row("P",            "Toggle physics / gravity");
-            Row("Delete",       "Mark selected spawn for deletion (edit mode)");
-            Row("Escape",       "Cancel drag / exit grid mode / clear selection");
-            Row("Ctrl+Z / Y",   "Undo / redo (Ctrl+W also works on AZERTY)");
-            Row("Ctrl+D",       "Duplicate selected spawn (edit mode)");
-            Row("Ctrl+LMB dbl", "Place new NPC at terrain hit (edit mode)");
-            Row("~",            "Quit application");
-
-            ImGui.Spacing();
-            SectionHeader("Mouse");
-            Row("Right-drag",   "Rotate camera (cursor hidden)");
-            Row("Left-click",   "Select model (spawn / zone point / waypoint)");
-            Row("Left-drag",    "Move selection along ground / surface");
-            Row("Ctrl+drag",    "Move without Z snap (keep current altitude)");
-            Row("Alt+drag",     "Move on camera-perpendicular plane");
-            Row("Wheel + drag", "Push / pull selection along drag ray");
-            Row("Dbl-click",    "In grid mode: place waypoint on terrain");
-
-            ImGui.Spacing();
-            SectionHeader("Workflow");
-            ImGui.Text("- Press E to enter edit mode before moving or saving spawns.");
-            ImGui.Text("- Sidebar (left) lists spawns; click to jump-frame, drag to");
-            ImGui.Text("  move, Commit to save to the DB.");
-            ImGui.Text("- Selected spawn shows a green wireframe cage (orange when");
-            ImGui.Text("  it has a pending edit). Placeholder = yellow spike.");
-            ImGui.Text("- Top-center HUD shows the selected spawn's focused NPC.");
-            ImGui.Text("  Gold line means the spawngroup has multiple variants —");
-            ImGui.Text("  open Spawn Info and use \"< prev variant / next >\" to swap");
-            ImGui.Text("  the model + NPC editor onto a lower-chance sibling.");
-            ImGui.Text("- Nameplates show on every spawn within 300 units; a (25%)");
-            ImGui.Text("  suffix means the spawngroup has several variants.");
-            ImGui.Text("- Spawn List search matches every NPC in every spawngroup, not");
-            ImGui.Text("  just the primary — a lower-chance NPC still shows up.");
-            ImGui.Text("- Spawn Info in edit mode shows every variant with an inline");
-            ImGui.Text("  weight input, per-row delete X, and \"+ Add NPC to spawngroup\".");
-            ImGui.Text("  chance is a WEIGHT: server rolls in [0, sum-1] and each row's");
-            ImGui.Text("  effective % is shown next to its weight.");
-            ImGui.Text("- Picking a grid in the Grid List flies the camera to its");
-            ImGui.Text("  first waypoint. Grids with no spawn draw in magenta.");
-            ImGui.Text("- Grid lines show the way the server leads the NPCs, around");
-            ImGui.Text("  walls. Red: the server finds no way, the NPC goes straight.");
-            ImGui.Text("  Faint: the NPCs pick waypoints at random, or don't walk.");
-            ImGui.Text("- Grid Health lists the zone's grids worst first: broken,");
-            ImGui.Text("  recorded walks, and grids locked by a quest. Pick a recorded");
-            ImGui.Text("  or thinnable one to see its clean route and stage it.");
-            ImGui.Text("  'Clean the whole zone' stages all the safe ones at once.");
-            ImGui.Text("  Committing saves the old waypoints to an undo file first.");
-            ImGui.Text("- Grid mode (sidebar toggle) turns LMB double-clicks into");
-            ImGui.Text("  waypoint placements on the selected grid.");
-            ImGui.Text("- NPC / FK pickers are floating windows — drag by the title");
-            ImGui.Text("  bar to keep the sidebar visible while picking.");
-            ImGui.Text("- Recent zones show at the top of the main menu (last 8).");
-            ImGui.Text("- Configure the EQEmu DB via the Database Connection window.");
-            ImGui.Text("- Ctrl+Z undoes any spawn edit before commit.");
-            ImGui.Text("- F8 hides Kunark trees when they block your view.");
+            if (Part("Moving around", true))
+            {
+                Row("W A S D", "Move; with Shift faster");
+                Row("Right-drag", "Look around (or the arrow keys)");
+                Row("Space", "Fly to where the mouse points");
+                Row("F", "Fly to the picked NPC");
+                Row("Home", "Go high above the zone");
+                Row("P", "Gravity on or off");
+            }
+            if (Part("Changing things with the mouse", true))
+            {
+                Row("Left-click", "Pick an NPC, a point of a route or a zone line");
+                Row("Left-drag", "Move it over the ground");
+                Row("Ctrl + drag", "Move it, but keep its height");
+                Row("Alt + drag", "Move it up, down and sideways as you see it");
+                Row("Wheel + drag", "Push it away or pull it closer");
+                Row("Ctrl + dbl-click", "Put a new NPC there");
+                Row("Double-click", "While drawing a route: add a point there");
+            }
+            if (Part("Other keys", true))
+            {
+                Row("E", "Editing on or off");
+                Row("Ctrl+Z / Ctrl+Y", "Undo / redo (on AZERTY, Ctrl+W undoes too)");
+                Row("Ctrl+D", "Duplicate the picked NPC");
+                Row("Delete", "Delete the picked NPC");
+                Row("Escape", "Stop dragging or drawing, or close what is picked");
+                Row("F1", "This help");
+                Row("F8", "Trees on or off");
+                Row("F9", "Hide the back of walls, on or off");
+                Row("F10", "Change zone (asks first if something isn't saved)");
+                Row("L", "Lighting on or off");
+                Row("~", "Quit");
+            }
+            if (Part("NPCs", false))
+            {
+                Line("- A green cage is around the picked NPC, an orange one around those with unsaved changes. A yellow spike marks a stand-in: the NPC's own model isn't in the client. View turns these marks on and off.");
+                Line("- A name with a percentage shares its spot with other NPCs, and the server picks one each time. \"Who spawns here\" shows them all. The number in each box is a weight: 1 and 1 is as good as 50 and 50.");
+                Line("- The search finds those others too.");
+            }
+            if (Part("Routes", false))
+            {
+                Line("- The Routes tab starts with those that need fixing. Pick one, compare the green line with the old one, and press \"Fix this\". \"Fix many...\" does all the safe ones at once.");
+                Line("- Routes of quests, events and boats are locked.");
+                Line("- The lines show the way the server leads the NPCs, around walls. Red: it finds no way there, and the NPC goes straight. Faint: the NPCs pick their points at random, or don't walk. Magenta: no NPC uses the route.");
+                Line("- Saving first writes the old points to an undo file.");
+            }
+            if (Part("Zone lines", false))
+            {
+                Line("- A box is for a door or portal, a wall for the edge of an outdoor zone. Draw one, or put one where you are.");
+                Line("- \"Doesn't work as a wall\": the server only looks at which side of a wall you are on, and there a part of the zone itself is on that side. Press \"Use ... instead\" to get boxes.");
+                Line("- Red in the list: the line never works, or players land in another line that sends them on at once.");
+                Line("- Where players land is picked and dragged like everything else.");
+            }
 
             ImGui.Spacing();
             ImGui.Separator();
             ImGui.Text($"VisualEQ {_version}   FPS {_engine.FPS:F0}");
-            ImGui.Text($"Deferred: {(_engine.DeferredLightingOn ? "ON" : "OFF")}   " +
-                       $"Culling: {(_engine.BackfaceCullingOn ? "ON" : "OFF")}   " +
-                       $"Foliage: {(_engine.FoliageHidden ? "HIDDEN" : "VISIBLE")}");
+            ImGui.Text($"Lighting: {(_engine.DeferredLightingOn ? "on" : "off")}   " +
+                       $"Hidden backs: {(_engine.BackfaceCullingOn ? "on" : "off")}   " +
+                       $"Trees: {(_engine.FoliageHidden ? "hidden" : "shown")}");
+            ImGui.Text(_controller.DbFactory != null ? "Database: set up" : "Database: not set up (see Settings)");
 
             ImGui.EndWindow();
         }
+
+        private bool Part(string title, bool open) =>
+            ImGui.CollapsingHeader($"{title}###{Id}{title}", open ? TreeNodeFlags.DefaultOpen : 0);
+
+        private static void Line(string text) => ImGui.TextWrapped(text);
 
         private static void SectionHeader(string title)
         {

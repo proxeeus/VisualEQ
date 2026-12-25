@@ -96,6 +96,15 @@ namespace VisualEQ.Engine
             OnSelectionChanged?.Invoke(null);
         }
 
+        // Selects a waypoint from a panel. It stays selected only if its grid is the one shown.
+        public void Select(Handle handle)
+        {
+            StopDrag();
+            _selected = handle;
+            _currentPosition = handle.ScenePos;
+            OnSelectionChanged?.Invoke(handle);
+        }
+
         // Ray-cast against candidate waypoints. Selects the closest hit; returns true if
         // anything was hit (so EngineCore.OnMouseDown can decide whether ModelSelector
         // should also run).

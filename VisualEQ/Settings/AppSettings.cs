@@ -26,10 +26,9 @@ namespace VisualEQ.Settings
         // that quest scripts depend on. Never written to.
         public string QuestsPath { get; set; } = "";
 
-        // Sidebar layout persistence. Width in pixels. Section order is a list of section IDs
-        // (see SidebarWidget.Section* constants) — empty list means "use default order".
+        // Widths of the left panel (lists) and the right one (the picked thing), in ImGui units.
         public float SidebarWidth { get; set; } = 380f;
-        public List<string> SidebarSectionOrder { get; set; } = new List<string>();
+        public float DetailsWidth { get; set; } = 440f;
 
         // Most-recently-loaded zones (short names, e.g. "freporte"), newest first.
         // Populated on every successful LoadZoneFromMenu — used to render a

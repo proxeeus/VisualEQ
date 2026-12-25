@@ -62,9 +62,14 @@ namespace VisualEQ.EditSystem
                 //          SpawnInsert.Entries.
                 // v14 → v15: SpawnEdit gains Original/CurrentPathGrid.
                 // v15 → v16: adds GridRewrites.
+                var version = buffer.SchemaVersion;
                 buffer.SchemaVersion = EditBuffer.CurrentSchemaVersion;
                 if (buffer.GridRewrites == null) buffer.GridRewrites = new System.Collections.Generic.Dictionary<int, GridRewrite>();
                 if (buffer.ZonePoints == null) buffer.ZonePoints = new System.Collections.Generic.Dictionary<int, ZonePointEdit>();
+                // From v3 on the file has every field. Without this mark the restored line would get its
+                // shape, landing and keep boxes from the database, and the unsaved ones would be lost.
+                if (version >= 3)
+                    foreach (var line in buffer.ZonePoints.Values) line.ScalarOriginalsSeeded = true;
                 if (buffer.ZonePointInserts == null) buffer.ZonePointInserts = new System.Collections.Generic.Dictionary<int, ZonePointInsert>();
                 if (buffer.ZonePointDeletes == null) buffer.ZonePointDeletes = new System.Collections.Generic.HashSet<int>();
                 if (buffer.Grids == null) buffer.Grids = new System.Collections.Generic.Dictionary<string, GridEdit>();

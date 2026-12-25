@@ -24,15 +24,28 @@ namespace VisualEQ.ServerMaps
         static readonly float[] AreaCosts = { 1f, 3f, 5f, 1f, 1f, 2f, 2f, 4f, 1f, 0.1f, 0.1f };
         static readonly RcVec3f SearchBox = new RcVec3f(10f, 200f, 10f);
 
-        readonly DtNavMesh _mesh = new DtNavMesh();
+        readonly DtNavMesh _mesh;
         readonly DtNavMeshQuery _query;
         readonly LimitedFilter _search;
         readonly DtQueryDefaultFilter _filter = new DtQueryDefaultFilter(Walkable, 0, AreaCosts);
         readonly long[] _polys = new long[MaxPolys];
         readonly DtStraightPath[] _corners = new DtStraightPath[MaxCorners];
 
-        public NavMesh(string file)
+        public NavMesh(string file) : this(Read(file)) { }
+
+        NavMesh(DtNavMesh mesh)
         {
+            _mesh = mesh;
+            _query = new DtNavMeshQuery(_mesh);
+            _search = new LimitedFilter(_filter, _query);
+        }
+
+        // The same mesh for another thread.
+        public NavMesh Another() => new NavMesh(_mesh);
+
+        static DtNavMesh Read(string file)
+        {
+            var mesh = new DtNavMesh();
             byte[] raw;
             using (var f = new BinaryReader(File.OpenRead(file)))
             {
@@ -57,16 +70,37 @@ namespace VisualEQ.ServerMaps
                 tileWidth = r.ReadSingle(), tileHeight = r.ReadSingle(),
                 maxTiles = r.ReadInt32(), maxPolys = r.ReadInt32(),
             };
-            if (_mesh.Init(p, VertsPerPoly).Failed()) throw new InvalidDataException($"{file}: bad header");
+            if (mesh.Init(p, VertsPerPoly).Failed()) throw new InvalidDataException($"{file}: bad header");
             for (var i = 0; i < tiles; i++)
             {
                 r.ReadUInt32();                                     // tile reference
                 var data = r.ReadBytes(r.ReadInt32());
                 var tile = new DtMeshDataReader().Read32Bit(new BinaryReader(new MemoryStream(data)), VertsPerPoly);
-                _mesh.AddTile(tile, 0, 0, out _);
+                mesh.AddTile(tile, 0, 0, out _);
             }
-            _query = new DtNavMeshQuery(_mesh);
-            _search = new LimitedFilter(_filter, _query);
+            return mesh;
+        }
+
+        // Whether there is walkable ground close enough to a place for the server to start from there.
+        public bool IsNear(Vector3 p)
+        {
+            _query.FindNearestPoly(ToMesh(p), SearchBox, _filter, out var poly, out _, out _);
+            return poly != 0;
+        }
+
+        // The height of every walkable floor at a place, on all storeys.
+        public List<float> HeightsAt(float x, float y)
+        {
+            var heights = new List<float>();
+            var found = new long[MaxPolys];
+            var place = new RcVec3f(x, 0f, y);
+            _query.QueryPolygons(place, new RcVec3f(0.5f, 20000f, 0.5f), _filter, found, out var count, MaxPolys);
+            for (var i = 0; i < count; i++)
+                if (_mesh.GetTileAndPolyByRef(found[i], out var tile, out var poly).Succeeded() &&
+                    poly.GetPolyType() != DtPolyTypes.DT_POLYTYPE_OFFMESH_CONNECTION &&
+                    _mesh.GetPolyHeight(tile, poly, place, out var h) && !heights.Exists(o => Math.Abs(o - h) < 2f))
+                    heights.Add(h);
+            return heights;
         }
 
         // The corners from `from` to `to`, polygon edges included, or null when either end is too far

@@ -632,9 +632,8 @@ namespace VisualEQ.EditSystem
         public int CurrentKeepZ { get; set; }
 
         // Flip once ApplyPendingBuffer has seeded Original* from the live row for a
-        // v2-loaded entry, so subsequent seed passes skip it. Not persisted (fresh runs
-        // start with the flag false but the seed is a no-op since Original* was written
-        // during the previous run).
+        // v2-loaded entry, so subsequent seed passes skip it. Not persisted:
+        // EditBufferManager sets it for files that already have the scalar fields.
         [System.Text.Json.Serialization.JsonIgnore]
         public bool ScalarOriginalsSeeded { get; set; }
 

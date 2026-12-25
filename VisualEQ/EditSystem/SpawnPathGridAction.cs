@@ -24,7 +24,7 @@ namespace VisualEQ.EditSystem
                 ? $"Cleared path grid on '{DisplayName}' (#{SpawnId})"
                 : FromGridId == 0
                     ? $"Assigned grid {ToGridId} to '{DisplayName}' (#{SpawnId})"
-                    : $"Changed '{DisplayName}' (#{SpawnId}) grid {FromGridId} → {ToGridId}";
+                    : $"Changed '{DisplayName}' (#{SpawnId}) grid {FromGridId} to {ToGridId}";
         public string TargetKey => $"spawn:{SpawnId}";
 
         public SpawnPathGridAction(SpawnPoint sp, int fromGridId, int toGridId)

@@ -18,6 +18,7 @@ namespace VisualEQ.Engine
         readonly Buffer<float> _buffer;
         readonly Program _program;
         int _lineCount;
+        int _onTop;                       // so many of them, the first ones, show through walls
 
         public PathGridRenderer()
         {
@@ -29,6 +30,9 @@ namespace VisualEQ.Engine
             _vao = new Vao();
             _vao.Attach(_buffer, (0, typeof(Vector3)), (1, typeof(Vector4)));
 
+            // OpenGL drivers draw lines one pixel wide whatever GL.LineWidth says, so the geometry shader
+            // makes a strip of each: thinner with distance, within limits, and with a dark edge that
+            // sets it off from bright and dark ground alike.
             _program = new Program(@"
 #version 410
 precision highp float;
@@ -44,22 +48,67 @@ void main() {
 ", @"
 #version 410
 precision highp float;
-in vec4 vColor;
+in vec4 gColor;
+noperspective in float gSide;
 layout (location = 0) out vec4 color;
 
 void main() {
-    color = vColor;
+    color = vec4(gColor.rgb * (1.0 - smoothstep(0.55, 0.75, abs(gSide)) * 0.9), gColor.a);
+}
+", @"
+#version 410
+precision highp float;
+layout (lines) in;
+layout (triangle_strip, max_vertices = 4) out;
+in vec4 vColor[];
+uniform vec2 uScreen;       // in pixels
+uniform float uScale;
+out vec4 gColor;
+noperspective out float gSide;
+
+const float Near = 0.1;
+
+float halfWidth(float distance) {
+    float unit = uScreen.y / 1080.0 * uScale;
+    return clamp(250.0 / distance, 2.0, 4.0) * unit;
+}
+
+void corner(vec4 p, vec2 offset, float side, vec4 color) {
+    gColor = color;
+    gSide = side;
+    gl_Position = vec4(p.xy + offset / uScreen * 2.0 * p.w, p.zw);
+    EmitVertex();
+}
+
+void main() {
+    vec4 a = gl_in[0].gl_Position, b = gl_in[1].gl_Position;
+    if (a.w < Near && b.w < Near) return;
+    if (a.w < Near) a = mix(a, b, (Near - a.w) / (b.w - a.w));
+    if (b.w < Near) b = mix(b, a, (Near - b.w) / (a.w - b.w));
+
+    vec2 along = (b.xy / b.w - a.xy / a.w) * uScreen;
+    along = dot(along, along) > 1e-6 ? normalize(along) : vec2(1, 0);
+    vec2 across = vec2(-along.y, along.x);
+    float wa = halfWidth(a.w), wb = halfWidth(b.w);
+    // A little longer at both ends, so there are no gaps in the corners.
+    corner(a, (across - along) * wa, 1, vColor[0]);
+    corner(a, (-across - along) * wa, -1, vColor[0]);
+    corner(b, (across + along) * wb, 1, vColor[1]);
+    corner(b, (-across + along) * wb, -1, vColor[1]);
+    EndPrimitive();
 }
 ");
         }
 
-        public void SetLines(IReadOnlyList<(Vector3 A, Vector3 B, Vector4 Color)> lines)
+        public void SetLines(IReadOnlyList<(Vector3 A, Vector3 B, Vector4 Color)> lines,
+            IReadOnlyList<(Vector3 A, Vector3 B, Vector4 Color)> onTop = null)
         {
-            var count = Math.Min(lines.Count, MaxLines);
+            _onTop = Math.Min(onTop?.Count ?? 0, MaxLines);
+            var count = Math.Min(_onTop + lines.Count, MaxLines);
             var data = new float[count * 2 * FloatsPerVertex];
             for (int i = 0; i < count; i++)
             {
-                var (a, b, c) = lines[i];
+                var (a, b, c) = i < _onTop ? onTop[i] : lines[i - _onTop];
                 int o = i * 2 * FloatsPerVertex;
                 data[o + 0] = a.X; data[o + 1] = a.Y; data[o + 2] = a.Z;
                 data[o + 3] = c.X; data[o + 4] = c.Y; data[o + 5] = c.Z; data[o + 6] = c.W;
@@ -70,23 +119,27 @@ void main() {
             if (count > 0) _buffer.Update(data);
         }
 
-        public void Draw(Matrix4x4 projView)
+        public void Draw(Matrix4x4 projView, Vector2 screen)
         {
             if (_lineCount == 0) return;
 
             _program.Use();
             _program.SetUniform("uProjectionViewMat", projView);
+            _program.SetUniform("uScreen", screen);
+            _program.SetUniform("uScale", 1f);
 
             GL.Enable(EnableCap.Blend);
             GL.BlendFunc(BlendingFactorSrc.SrcAlpha, BlendingFactorDest.OneMinusSrcAlpha);
-            // Bumped from 2 → 3 for legibility on bright textured floors (cshome marble,
-            // freporte cobblestone). Anything higher gets clamped by many GL 4.1 drivers
-            // to 1 in Core Profile — 3 renders reliably on Mac Metal / Parallels.
-            GL.LineWidth(3f);
+            _vao.Bind(() =>
+            {
+                GL.DrawArrays(PrimitiveType.Lines, _onTop * 2, (_lineCount - _onTop) * 2);
+                if (_onTop == 0) return;
+                _program.SetUniform("uScale", 1.6f);
+                GL.Disable(EnableCap.DepthTest);
+                GL.DrawArrays(PrimitiveType.Lines, 0, _onTop * 2);
+                GL.Enable(EnableCap.DepthTest);
+            });
 
-            _vao.Bind(() => GL.DrawArrays(PrimitiveType.Lines, 0, _lineCount * 2));
-
-            GL.LineWidth(1f);
             GL.Disable(EnableCap.Blend);
         }
     }

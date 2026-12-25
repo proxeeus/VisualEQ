@@ -183,6 +183,15 @@ namespace VisualEQ.Database.Repositories
             }
         }
 
+        public async Task<IEnumerable<NpcType>> GetNpcTypesByRaceAsync(IEnumerable<int> races)
+        {
+            using (var connection = CreateConnection())
+            {
+                return await connection.QueryAsync<NpcType>(
+                    "SELECT id AS Id, name AS Name, race AS Race FROM npc_types WHERE race IN @Races", new { Races = races });
+            }
+        }
+
         // Substring search over npc_types.name for the terrain-placement NPC picker.
         // Wraps the caller's raw filter in SQL wildcards; empty filter matches every
         // row and the LIMIT still caps the load. Trims to `limit` rows so a laggy

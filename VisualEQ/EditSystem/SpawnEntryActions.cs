@@ -296,7 +296,7 @@ namespace VisualEQ.EditSystem
         public string NpcName { get; }
         public DateTime Timestamp { get; }
 
-        public string Description => $"Changed '{NpcName}' weight {FromChance}→{ToChance}";
+        public string Description => $"Changed '{NpcName}' weight {FromChance} to {ToChance}";
         public string TargetKey   => $"spawnentry:{SpawnId}:{NpcId}";
 
         public SpawnEntryChanceEditAction(SpawnPoint sp, int npcId, string npcName, int fromChance, int toChance)
