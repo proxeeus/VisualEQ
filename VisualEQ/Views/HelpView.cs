@@ -95,7 +95,7 @@ namespace VisualEQ.Views
             {
                 Row("E", "Editing on or off");
                 Row("Ctrl+Z / Ctrl+Y", "Undo / redo (on AZERTY, Ctrl+W undoes too)");
-                Row("Ctrl+D", "Duplicate the picked NPC");
+                Row("Ctrl+D", "Duplicate the picked NPC or zone line box");
                 Row("Delete", "Delete the picked NPC");
                 Row("Escape", "Stop dragging or drawing, or close what is picked");
                 Row("F1", "This help");
@@ -121,6 +121,7 @@ namespace VisualEQ.Views
             if (Part("Zone lines", false))
             {
                 Line("- A box is for a door or portal, a wall for the edge of an outdoor zone. Draw one, or put one where you are.");
+                Line("- A box is as deep as it is wide. For a wide doorway, put small ones side by side with \"Duplicate\".");
                 Line("- \"Doesn't work as a wall\": the server only looks at which side of a wall you are on, and there a part of the zone itself is on that side. Press \"Use ... instead\" to get boxes.");
                 Line("- Red in the list: the line never works, or players land in another line that sends them on at once.");
                 Line("- Where players land is picked and dragged like everything else.");

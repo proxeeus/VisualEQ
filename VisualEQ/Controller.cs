@@ -2513,11 +2513,58 @@ namespace VisualEQ
             if (created != null) SpawnManager.Select(created.Model);
         }
 
+        public void DuplicateSelected()
+        {
+            if (ZonePointManager.Selected != null) DuplicateSelectedBox();
+            else DuplicateSelectedSpawn();
+        }
+
+        // Puts a copy of the picked box next to it, edge to edge, and picks the copy. Pressing it again
+        // makes a row.
+        public void DuplicateSelectedBox()
+        {
+            var source = ZonePointManager.Selected;
+            if (!EditModeEnabled || source == null || !source.CanDuplicate) return;
+
+            var row = EditSystem.ZonePointInsertAction.CloneRow(source.Row);
+            row.Id = ZonePointManager.NextTempId();
+            (row.X, row.Y) = PlaceNextTo(source.Row);
+            RecordAction(new EditSystem.ZonePointInsertAction(row));
+            ZonePointManager.Select(row.Id);
+        }
+
+        // First to the right and left as the user sees it, then towards the camera and away. The server only
+        // takes players who see the middle of a box, so not where a wall is in between, if there is a choice.
+        (float X, float Y) PlaceNextTo(Database.Models.TrilogyZonePoint box)
+        {
+            var look = Vector3.Transform(FpsCamera.Right, Camera.LookRotation);
+            // The scene's Y is the database's X.
+            var right = Math.Abs(look.Y) > Math.Abs(look.X) ? new Vector2(Math.Sign(look.Y), 0) : new Vector2(0, look.X < 0 ? -1 : 1);
+            var near = new Vector2(Camera.Position.Y - box.X, Camera.Position.X - box.Y);
+            var closer = new Vector2(right.Y, right.X);
+            if (Vector2.Dot(near, closer) < 0) closer = -closer;
+
+            var middle = new Vector2(box.X, box.Y);
+            var size = Math.Max(box.Zrange, 1) * 2f;
+            var sight = new ServerMaps.WayFinder(null, null, Collider);
+            foreach (var side in new[] { right, closer })
+                for (var step = 1; step <= 4; step++)
+                    foreach (var way in new[] { side, -side })
+                    {
+                        var spot = middle + way * size * step;
+                        var taken = ZonePointManager.ZonePoints.Any(z => z.Row.UseNewZoning == 0 &&
+                            Math.Abs(z.Row.X - spot.X) < size * 0.5f && Math.Abs(z.Row.Y - spot.Y) < size * 0.5f &&
+                            Math.Abs(z.Row.Z - box.Z) < 20f);
+                        if (!taken && sight.Sees(new Vector3(middle, box.Z + 3f), new Vector3(spot, box.Z + 3f))) return (spot.X, spot.Y);
+                    }
+            return (box.X + right.X * size, box.Y + right.Y * size);
+        }
+
         // Duplicates the currently-selected spawn: clones spawngroup + spawnentries +
         // spawn2 into a pending-insert SpawnPoint at the camera's ground-projected
         // position (matches the CreateNewGridAtCamera / CreateZonePoint convention).
         // Gated on edit mode + a selection existing + at least one available model
-        // (otherwise even the fallback can't render). Wired to Ctrl+D + sidebar button.
+        // (otherwise even the fallback can't render). Wired to Ctrl+D (DuplicateSelected) + sidebar button.
         public void DuplicateSelectedSpawn()
         {
             if (!EditModeEnabled) return;

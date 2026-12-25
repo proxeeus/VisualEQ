@@ -48,10 +48,9 @@ namespace VisualEQ.Engine
         // sessions. No-op when nothing is selected.
         void DeleteSelectedSpawn();
 
-        // Wired to Ctrl+D — duplicates the currently-selected spawn (new spawngroup +
-        // cloned spawnentries) at the camera-anchor ground point. Gated on edit mode +
-        // selection existing + availableModels populated. No-op otherwise.
-        void DuplicateSelectedSpawn();
+        // Wired to Ctrl+D — duplicates the picked spawn, or the picked box of the zone lines.
+        // Gated on edit mode. No-op when there is nothing to duplicate.
+        void DuplicateSelected();
 
         // ─── Drag-to-create pipeline hooks ───────────────────────────────────────────
         // When true, EngineCore intercepts mouse input BEFORE the normal selector chain

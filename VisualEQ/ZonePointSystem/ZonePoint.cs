@@ -86,6 +86,10 @@ namespace VisualEQ.ZonePointSystem
             ZonePointWildcards.IsWildcard(Row.TargetY) ||
             ZonePointWildcards.IsWildcard(Row.TargetZ);
 
+        // A copy goes next to the box, so the box has to be somewhere. Of a wall one is enough.
+        public bool CanDuplicate =>
+            !IsIncoming && Row.UseNewZoning == 0 && !HasSourceWildcard && Health != ZonePointHealth.Red;
+
         // Red trumps Purple trumps Yellow trumps Green. (0,0,0) is dead even if it has a
         // valid target — the row will silently never fire.
         public ZonePointHealth Health
