@@ -17,6 +17,7 @@ namespace VisualEQ.Settings
         };
 
         public bool ShowPathGrids { get; set; } = true;
+        public bool ShowDoors { get; set; } = true;
         public bool ShowSpawnList { get; set; } = true;
 
         // Root of the user's EverQuest install that zones and models are read from.

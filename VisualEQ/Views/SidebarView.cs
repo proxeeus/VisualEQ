@@ -176,6 +176,7 @@ namespace VisualEQ.Views
         private int _commitGridMetaCountSnapshot;
         private int _commitGridWholeInsertsSnapshot;
         private int _commitGridRewritesSnapshot;
+        private int _commitDoorsSnapshot;
         private int _commitNpcCountSnapshot;
         private int _commitNpcFactionEntryCountSnapshot;
         private int _commitLootTableEntryCountSnapshot;
@@ -386,6 +387,7 @@ namespace VisualEQ.Views
         // over a preloaded list. Used for lootdrops (24k rows) and items (80k
         // rows) — anything too big to preload into ReferenceDataCache.
         private bool _searchPickerActive;
+        bool _searchPickerOpened;   // the window came up just now, its search field takes the keyboard
         private string _searchPickerLabel;
         private readonly byte[] _searchPickerFilterBuf = new byte[64];
         private string _searchPickerLastFilter = "";
@@ -532,6 +534,7 @@ namespace VisualEQ.Views
             _commitGridMetaCountSnapshot    = buffer.Grids.Count;
             _commitGridWholeInsertsSnapshot = buffer.GridInserts.Count;
             _commitGridRewritesSnapshot     = buffer.GridRewrites.Count;
+            _commitDoorsSnapshot            = buffer.Doors.Count;
             _commitNpcCountSnapshot         = buffer.Npcs.Count;
             _commitNpcFactionEntryCountSnapshot = buffer.NpcFactionEntries.Count;
             _commitLootTableEntryCountSnapshot  = buffer.LootTableEntries.Count;
@@ -628,6 +631,8 @@ namespace VisualEQ.Views
                 ImGui.Text($"  {_commitGridWholeInsertsSnapshot} new route(s)");
             if (_commitGridRewritesSnapshot > 0)
                 ImGui.Text($"  {_commitGridRewritesSnapshot} fixed route(s)");
+            if (_commitDoorsSnapshot > 0)
+                ImGui.Text($"  {_commitDoorsSnapshot} new, changed or removed door(s)");
             if (_commitNpcCountSnapshot > 0)
                 ImGui.Text($"  {_commitNpcCountSnapshot} changed NPC(s)");
             if (_commitNpcFactionEntryCountSnapshot > 0)
@@ -644,7 +649,9 @@ namespace VisualEQ.Views
             ImGui.Text($"Database: {db.Database} on {db.Server}");
             if (_commitGridRewritesSnapshot > 0)
                 ImGui.Text("The old routes are kept in an undo file.");
-            else
+            if (_commitDoorsSnapshot > 0)
+                ImGui.Text("How the doors were is kept in an undo file.");
+            if (_commitGridRewritesSnapshot + _commitDoorsSnapshot == 0)
                 ImGui.Text("If something goes wrong, nothing is saved.");
             ImGui.Separator();
 
@@ -698,6 +705,11 @@ namespace VisualEQ.Views
                     ImGui.Text($"  {r.GridRewritesWritten} route(s) fixed. '#repop' the zone to see it in game.");
                     ImGui.TextWrapped($"  Undo file: {r.UndoFile}");
                 }
+                if (r.DoorsWritten > 0)
+                {
+                    ImGui.Text($"  {r.DoorsWritten} door(s) saved");
+                    ImGui.TextWrapped($"  Undo file: {r.DoorUndoFile}");
+                }
                 if (r.ZonePointRowsWritten > 0)
                     ImGui.Text($"  {r.ZonePointRowsWritten} trilogy_zone_points row(s) updated");
                 if (r.ZonePointInsertsWritten > 0)
@@ -737,7 +749,7 @@ namespace VisualEQ.Views
                 ImGui.Separator();
                 ImGui.Text("Undo starts fresh from here.");
                 var touchedZonePoints = r.ZonePointRowsWritten + r.ZonePointInsertsWritten + r.ZonePointDeletesWritten;
-                if (touchedZonePoints > 0)
+                if (touchedZonePoints + r.DoorsWritten > 0)
                 {
                     ImGui.Separator();
                     ImGui.Text("Run '#reload static' on the zone process to apply live.");
@@ -2002,6 +2014,7 @@ namespace VisualEQ.Views
             var recentRewrites = buffer.GridRewrites.Values
                 .OrderBy(g => g.GridId)
                 .ToList();
+            var recentDoors = buffer.Doors.Take(maxItems).ToList();
             // These have no button of their own.
             var others = new (string What, int Count)[]
             {
@@ -2012,7 +2025,7 @@ namespace VisualEQ.Views
                 ("Zone lines", buffer.ZonePoints.Count + buffer.ZonePointInserts.Count + buffer.ZonePointDeletes.Count),
                 ("New routes", buffer.GridInserts.Count),
             };
-            var hidden = buffer.TotalPending - others.Sum(o => o.Count) - recentRewrites.Count
+            var hidden = buffer.TotalPending - others.Sum(o => o.Count) - recentRewrites.Count - recentDoors.Count
                 - recentSpawns.Count - recentSpawnDeletes.Count - recentSpawnInserts.Count - recentGrids.Count
                 - recentGridMeta.Count - recentInserts.Count - recentDeletes.Count;
 
@@ -2072,6 +2085,12 @@ namespace VisualEQ.Views
                 ImGui.Text($"How routes are walked ({buffer.Grids.Count}):");
                 foreach (var edit in recentGridMeta)
                     RenderPendingGridMetaRow(ctrl, edit);
+            }
+
+            if (recentDoors.Count > 0)
+            {
+                ImGui.Text($"Doors ({buffer.Doors.Count}):");
+                foreach (var door in recentDoors) RenderPendingDoorRow(ctrl, door.Key, door.Value);
             }
 
             if (hidden > 0) ImGui.Text($"... and {hidden} more of these.");
@@ -5001,6 +5020,7 @@ namespace VisualEQ.Views
             System.Func<string, System.Threading.Tasks.Task<System.Collections.Generic.List<VisualEQ.Database.Models.ReferenceItem>>> fetch,
             System.Action<VisualEQ.Database.Models.ReferenceItem> onPicked)
         {
+            _searchPickerOpened     = true;
             _searchPickerActive     = true;
             _searchPickerLabel      = label ?? "Search";
             _searchPickerFetch      = fetch;
@@ -5041,10 +5061,9 @@ namespace VisualEQ.Views
                 : _searchPickerLabel;
             ImGui.BeginWindow($"{title}###{Id}SearchPickerDlg", ref open, flags);
 
-            ImGui.Text(_searchPickerLabel);
-            ImGui.Separator();
-
-            ImGui.Text("Filter (substring, name or id):");
+            ImGui.Text("Part of the name, or the number:");
+            if (_searchPickerOpened) ImGui.SetKeyboardFocusHere();
+            _searchPickerOpened = false;
             ImGui.InputText($"###{Id}spF", _searchPickerFilterBuf, (uint)_searchPickerFilterBuf.Length, InputTextFlags.Default, null);
             var filter = ReadBuffer(_searchPickerFilterBuf).Trim();
 
@@ -5095,7 +5114,7 @@ namespace VisualEQ.Views
                 ImGui.Text($"{_searchPickerResults.Count} match(es) shown");
             }
 
-            ImGui.BeginChild($"###{Id}spList", new Vector2(0, 340), true, WindowFlags.Default);
+            ImGui.BeginChild($"###{Id}spList", new Vector2(0, 330), true, WindowFlags.Default);
             if (_searchPickerResults != null)
             {
                 for (int i = 0; i < _searchPickerResults.Count; i++)

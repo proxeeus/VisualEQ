@@ -36,6 +36,11 @@ namespace VisualEQ.Engine
 
         readonly List<Model> Models = new List<Model>();
         readonly List<AniModelInstance> AniModels = new List<AniModelInstance>();
+
+        // Doors and the like. Not part of the collision mesh.
+        public readonly List<Prop> Props = new List<Prop>();
+        public bool PropsShown = true;
+
         readonly List<double> FrameTimes = new List<double>();
         readonly List<PointLight> Lights = new List<PointLight>();
         // Named water/lava/slime regions loaded from the zone's OES `regn` chunks. Empty
@@ -168,6 +173,39 @@ namespace VisualEQ.Engine
         // small handle icons don't get swallowed by an overlapping spawn model.
         public ZonePointEditor ZonePointEditor { get; }
 
+        public PropEditor PropEditor { get; }
+        SpawnMarkers _propLines, _propLinesOnTop;
+        IReadOnlyList<(Vector3, Vector3, System.Numerics.Vector4)> _pendingPropLines, _pendingPropLinesOnTop;
+
+        // `onTop` shows through walls and floors.
+        public void SetPropLines(IReadOnlyList<(Vector3, Vector3, System.Numerics.Vector4)> lines, IReadOnlyList<(Vector3, Vector3, System.Numerics.Vector4)> onTop)
+        {
+            _pendingPropLines = lines;
+            _pendingPropLinesOnTop = onTop;
+        }
+
+        void DrawPropLines()
+        {
+            if (_propLines == null) (_propLines, _propLinesOnTop) = (new SpawnMarkers(), new SpawnMarkers());
+            if (_pendingPropLines != null)
+            {
+                _propLines.SetLines(_pendingPropLines);
+                _propLinesOnTop.SetLines(_pendingPropLinesOnTop);
+                _pendingPropLines = null;
+            }
+            _propLines.Draw(ProjectionView);
+            GL.Disable(EnableCap.DepthTest);
+            _propLinesOnTop.Draw(ProjectionView);
+            GL.Enable(EnableCap.DepthTest);
+        }
+
+        void DrawProps(bool forward)
+        {
+            if (!PropsShown) return;
+            foreach (var prop in Props)
+                if (!prop.Unseen) prop.Model?.Model.Draw(ProjectionView, prop.Transform, forward);
+        }
+
         // Spawn state indicators drawn after the forward pass. Lazily instantiated on the
         // first render frame (GL context guaranteed). Controller pushes lines via
         // SetSpawnMarkerLines; last-set data is reused if a frame doesn't provide new lines.
@@ -215,6 +253,8 @@ namespace VisualEQ.Engine
         // Ditto for zone-point handle dragging. Priority chain (highest first):
         //   ZonePointEditor > WaypointEditor > ModelSelector.
         private bool ZonePointDragging = false;
+
+        private bool PropDragging = false;
 
         // True while the user is drawing a new zone_point (drag-to-create). Intercepts
         // MouseMove so the preview updates in real time; released on MouseUp which
@@ -314,6 +354,7 @@ namespace VisualEQ.Engine
 #endif
             WaypointEditor = new WaypointEditor(this);
             ZonePointEditor = new ZonePointEditor(this);
+            PropEditor = new PropEditor(this);
 
             MouseMove += (_, e) =>
             {
@@ -334,6 +375,10 @@ namespace VisualEQ.Engine
                     else if (WaypointDragging)
                     {
                         WaypointEditor?.UpdateDrag(e.X, e.Y);
+                    }
+                    else if (PropDragging)
+                    {
+                        PropEditor.UpdateDrag(e.X, e.Y);
                     }
                     else if (ModelDragging)
                     {
@@ -434,6 +479,21 @@ namespace VisualEQ.Engine
                     // (user must exit to click spawns).
                     if (Controller != null && Controller.GridModeActive) return;
 
+                    // A door or a spawn, whichever is in front.
+                    var prop = PropEditor.Pick(e.X, e.Y);
+                    if (prop != null)
+                    {
+                        dynamic spawns = Controller?.ModelSelector;
+                        float? spawnDistance = spawns?.PickDistance(e.X, e.Y);
+                        if (spawnDistance != null && spawnDistance < prop.Value.Distance) prop = null;
+                    }
+                    PropEditor.Click(prop?.Prop, e.X, e.Y);
+                    if (prop != null)
+                    {
+                        PropDragging = true;
+                        return;
+                    }
+
                     dynamic modelSelector = Controller?.ModelSelector;
                     if (modelSelector?.TrySelect(e.X, e.Y) == true)
                     {
@@ -470,6 +530,13 @@ namespace VisualEQ.Engine
                     return;
                 }
 
+                if (e.Button == MouseButton.Left && PropDragging)
+                {
+                    PropDragging = false;
+                    PropEditor.StopDrag();
+                    return;
+                }
+
                 // Stop dragging on mouse up
                 if (e.Button == MouseButton.Left && ModelDragging)
                 {
@@ -487,6 +554,10 @@ namespace VisualEQ.Engine
                 else if (WaypointDragging)
                 {
                     WaypointEditor?.AdjustDragDepth(e.Delta * 2.0f);
+                }
+                else if (PropDragging)
+                {
+                    PropEditor.AdjustHeight(e.Delta);
                 }
                 else if (ModelDragging)
                 {
@@ -633,8 +704,9 @@ namespace VisualEQ.Engine
         public void Start()
         {
             // Boot with an empty collider so the engine can run before a zone is loaded.
-            // Each LoadZone call rebuilds the octree from the newly-loaded meshes.
-            Collider = new CollisionHelper(new Octree(new CollisionManager.Mesh(new List<Triangle>()), 250));
+            // Each LoadZone call rebuilds the octree from the newly-loaded meshes. With a zone name as
+            // argument that was already.
+            if (Collider == null) Collider = new CollisionHelper(new Octree(new CollisionManager.Mesh(new List<Triangle>()), 250));
             Run();
         }
 
@@ -697,6 +769,7 @@ namespace VisualEQ.Engine
         public void ClearScene()
         {
             Models.Clear();
+            Props.Clear();
             AniModels.Clear();
             Lights.Clear();
             Regions.Clear();
@@ -753,6 +826,9 @@ namespace VisualEQ.Engine
         }
 
         // Screen → world ray. Same math as ZonePointEditor/WaypointEditor use internally.
+        public (Vector3 Eye, Vector3 Way) MouseRay(int mouseX, int mouseY) =>
+            (Camera.Position + new Vector3(0, 0, FpsCamera.CameraHeight), ScreenToWorldRay(mouseX, mouseY));
+
         Vector3 ScreenToWorldRay(int mouseX, int mouseY)
         {
             float ndcX = 2f * mouseX / Width - 1f;
@@ -893,6 +969,12 @@ namespace VisualEQ.Engine
                     {
                         WaypointEditor?.CancelDrag();
                         WaypointDragging = false;
+                        break;
+                    }
+                    if (PropDragging)
+                    {
+                        PropEditor.CancelDrag();
+                        PropDragging = false;
                         break;
                     }
                     if (ModelDragging)
@@ -1077,6 +1159,7 @@ namespace VisualEQ.Engine
                     GL.Disable(EnableCap.Blend);
                     GL.Enable(EnableCap.DepthTest);
                     Models.ForEach(model => { if (!_hideFoliage || !model.IsFoliage) model.Draw(ProjectionView, forward: false); });
+                    DrawProps(forward: false);
                     AniModels.ForEach(model => model.Draw(ProjectionView, forward: false));
                     if (diag)
                         Console.WriteLine($"[DIAG] GL error after deferred-pass draw={GL.GetError()}");
@@ -1092,6 +1175,7 @@ namespace VisualEQ.Engine
                 GL.ActiveTexture(TextureUnit.Texture0);
                 GL.DepthMask(false);
                 Models.ForEach(model => { if (!_hideFoliage || !model.IsFoliage) model.Draw(ProjectionView, forward: true); });
+                DrawProps(forward: true);
                 AniModels.ForEach(model => model.Draw(ProjectionView, forward: true));
                 GL.DepthMask(true);
                 if (diag)
@@ -1131,6 +1215,8 @@ namespace VisualEQ.Engine
                 _pendingZonePointTris = null;
             }
             _zonePoints.Draw(ProjectionView);
+
+            DrawPropLines();
 
             Debugging.Draw(ProjectionView);
 

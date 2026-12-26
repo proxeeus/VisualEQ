@@ -123,6 +123,7 @@ void main() {
                 GL.Disable(EnableCap.Blend);
 
                 Models.ForEach(model => model.Draw(ProjectionView, forward: false));
+                DrawProps(forward: false);
                 AniModels.ForEach(model => model.Draw(ProjectionView, forward: false));
 
                 FrameBuffer.Unbind();

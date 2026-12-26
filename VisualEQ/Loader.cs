@@ -55,6 +55,20 @@ namespace VisualEQ
                 WriteLine($"[Loader] Loaded {regionCount} region(s) for {zone.Name}");
         }
 
+        // A model that things of the zone can share, such as doors. GL thread only. Null when there is
+        // nothing to see.
+        internal static PropModel LoadProp(ClientAssets assets, OESObject obj)
+        {
+            var meshes = obj.Find<OESStaticMesh>().ToList();
+            var corners = meshes.SelectMany(m => m.IndexBuffer.Select(i =>
+                new Vector3(m.VertexBuffer[(int)i * 8], m.VertexBuffer[(int)i * 8 + 1], m.VertexBuffer[(int)i * 8 + 2]))).ToArray();
+            if (corners.Length == 0) return null;
+            var model = new Model(isFixed: false);
+            foreach (var mesh in FromMeshes(FromSkin(obj.Find<OESSkin>().First(), assets), new[] { Matrix4x4.Identity }, meshes).Meshes)
+                model.Add(mesh);
+            return new PropModel(model, corners);
+        }
+
         // Classic-EQ vegetation ACTORDEFs follow "<theme><type><number>" naming:
         //   TREE102, PINETREE103, SWAMPTREE101, WARDPINE100         (classic/Faydark)
         //   JNTREE103, JNGRASS101, JNPLANT101, JNLOG104             (Kunark jungle)

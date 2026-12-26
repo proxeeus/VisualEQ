@@ -15,7 +15,7 @@ namespace VisualEQ.Views
     // the right, save at the bottom; everything else hides behind the buttons at the top. What goes in
     // the left and right panels is in SidebarPanels.cs.
     //
-    // Before you add anything here: new things about an NPC, a route or a zone line belong on the right,
+    // Before you add anything here: new things about an NPC, a route, a zone line or a door belong on the right,
     // in one of the closed rows. The bars only hold what is needed all the time.
     internal partial class SidebarWidget
     {
@@ -30,8 +30,8 @@ namespace VisualEQ.Views
         const WindowFlags Popup = WindowFlags.NoTitleBar | WindowFlags.NoMove | WindowFlags.NoResize |
             WindowFlags.NoCollapse | WindowFlags.NoSavedSettings;
 
-        enum Tab { Npcs, Routes, Lines }
-        enum Thing { None, Npc, Route, Point, Line }
+        enum Tab { Npcs, Routes, Lines, Doors }
+        enum Thing { None, Npc, Route, Point, Line, Door }
         enum Drawer { None, GoTo, View, Settings }
 
         Tab _tab;
@@ -63,6 +63,7 @@ namespace VisualEQ.Views
             {
                 if (sp == null) { Hide(Thing.Npc); return; }
                 ctrl.ZonePointManager.ClearSelection();
+                ctrl.DoorManager.ClearSelection();
                 DropRoute();
                 Show(Thing.Npc);
             };
@@ -76,8 +77,19 @@ namespace VisualEQ.Views
                 if (line == null) { Hide(Thing.Line); return; }
                 ctrl.Engine.WaypointEditor.ClearSelection();
                 ctrl.ModelSelector.ClearSelection();
+                ctrl.DoorManager.ClearSelection();
                 DropRoute();
                 Show(Thing.Line);
+            };
+            ctrl.DoorManager.DoorSelected += door =>
+            {
+                CloseDoorChoice();
+                if (door == null) { Hide(Thing.Door); return; }
+                ctrl.Engine.WaypointEditor.ClearSelection();
+                ctrl.ModelSelector.ClearSelection();
+                ctrl.ZonePointManager.ClearSelection();
+                DropRoute();
+                Show(Thing.Door);
             };
             ctrl.SelectionCleared += () =>
             {
@@ -90,6 +102,8 @@ namespace VisualEQ.Views
                 _drawer = Drawer.None;
                 _reviewOpen = false;
                 _npcLinesFor = null;
+                _doorLinesFor = null;
+                _addingDoor = false;
                 DropRoute();
             };
         }
@@ -122,6 +136,7 @@ namespace VisualEQ.Views
             if (grid == _lastGrid) return;
             if (grid.HasValue && _routes.Selected != grid)
             {
+                _view.Controller.DoorManager.ClearSelection();
                 _routes.Selected = grid;
                 Show(Thing.Route);
             }
@@ -178,6 +193,7 @@ namespace VisualEQ.Views
             FlushNpcActiveEditIfChanged();
             FinishHeadings();
             FinishHeight();
+            FinishDoorEdit();
         }
 
         void FinishHeadings()
@@ -324,6 +340,12 @@ namespace VisualEQ.Views
             engine.DeferredLightingOn = Option("Lights", engine.DeferredLightingOn, "The zone's own lights (L)");
             PhysicsEnabled = Option("Gravity", PhysicsEnabled, "Walk on the ground instead of flying (P)");
             engine.BackfaceCullingOn = Option("Hide the back of walls", engine.BackfaceCullingOn, "Turn off if parts of a wall are missing (F9)");
+            engine.PropsShown = Option("Doors", engine.PropsShown, "Doors, levers, lifts and teleporters");
+            if (s.ShowDoors != engine.PropsShown)
+            {
+                s.ShowDoors = engine.PropsShown;
+                SettingsManager.Save(s);
+            }
             ImGui.Separator();
             var routes = Option("NPC routes", s.ShowPathGrids, "The lines that show where an NPC walks");
             var picked = Option("Mark the picked NPC", s.ShowSelectedMarker, "Light blue line above it");
@@ -368,12 +390,14 @@ namespace VisualEQ.Views
             ImGui.BeginWindow($"###{Id}left", Fixed | WindowFlags.NoResize);
             DragEdge(0, ref _left, MinLeft, Math.Max(MinLeft, screen.X - MinView - (_shown == Thing.None ? 0f : _right)), height);
 
-            var width = (ImGui.GetContentRegionAvailable().X - 16f) / 3f;
+            var width = (ImGui.GetContentRegionAvailable().X - 24f) / 4f;
             if (Look.Toggle($"NPCs###{Id}tabN", _tab == Tab.Npcs, new Vector2(width, 26))) _tab = Tab.Npcs;
             ImGui.SameLine();
             if (Look.Toggle($"Routes###{Id}tabR", _tab == Tab.Routes, new Vector2(width, 26))) _tab = Tab.Routes;
             ImGui.SameLine();
             if (Look.Toggle($"Zone lines###{Id}tabL", _tab == Tab.Lines, new Vector2(width, 26))) _tab = Tab.Lines;
+            ImGui.SameLine();
+            if (Look.Toggle($"Doors###{Id}tabD", _tab == Tab.Doors, new Vector2(width, 26))) _tab = Tab.Doors;
             ImGui.Spacing();
 
             switch (_tab)
@@ -381,6 +405,7 @@ namespace VisualEQ.Views
                 case Tab.Npcs: RenderNpcTab(); break;
                 case Tab.Routes: RenderRouteTab(); break;
                 case Tab.Lines: RenderLineTab(); break;
+                case Tab.Doors: RenderDoorTab(); break;
             }
             ImGui.EndWindow();
         }
@@ -404,7 +429,7 @@ namespace VisualEQ.Views
                 ImGui.SameLine();
             }
             ImGui.AlignTextToFramePadding();
-            ImGui.Text(model ? "Model" : _shown == Thing.Npc ? "NPC" : _shown == Thing.Route ? "Route" : _shown == Thing.Point ? "Point of a route" : "Zone line", Look.Dim);
+            ImGui.Text(model ? "Model" : _shown == Thing.Npc ? "NPC" : _shown == Thing.Route ? "Route" : _shown == Thing.Point ? "Point of a route" : _shown == Thing.Door ? "Door" : "Zone line", Look.Dim);
             ImGui.SameLine(room.X - 50f);
             if (ImGui.Button($"Close###{Id}rClose", new Vector2(60, 24))) _view.Controller.ClearSelection();
             ImGui.Separator();
@@ -419,6 +444,7 @@ namespace VisualEQ.Views
                 case Thing.Route: RenderRoutePanel(); break;
                 case Thing.Point: RenderPointPanel(); break;
                 case Thing.Line: RenderLinePanel(); break;
+                case Thing.Door: RenderDoorPanel(); break;
             }
             ImGui.EndChild();
             ImGui.EndWindow();

@@ -16,7 +16,7 @@ The routes panel was rebuilt first: what is wrong, in one sentence, and a button
 
 ## The pillars
 
-1. **You click a thing and see that thing.** The screen is built around what is in the game (an NPC, a route, a zone line), not around features or database tables. One thing is picked at a time.
+1. **You click a thing and see that thing.** The screen is built around what is in the game (an NPC, a route, a zone line, a door), not around features or database tables. One thing is picked at a time.
 2. **Everything has one fixed place.** Lists on the left, the picked thing on the right, saving at the bottom, the app itself at the top. The zone in the middle is what it's all about.
 3. **Everyday things first, the rest one click away.** Rare fields go in rows that start closed. Simple never means removed: hide, group or rename, but don't drop a feature.
 4. **Plain words.** Say what it does in the game: "Comes back after 10 min", not `respawntime`. Table names, numbers and ids go under Details or in a tooltip.
@@ -49,13 +49,13 @@ For anything bigger than a field or a row: sketch it first, agree on it, then bu
 
 ## On the way to replacing peqphpeditor
 
-Today VisualEQ edits spawns, NPCs, routes, zone lines, loot and the factions of an NPC. An NPC's merchant and spell sets can be chosen, but not what is in them.
+Today VisualEQ edits spawns, NPCs, routes, zone lines, doors, loot and the factions of an NPC. An NPC's merchant and spell sets can be chosen, but not what is in them.
 
-peqphpeditor also has, among others: what merchants sell, spell sets, factions themselves, items, spells, recipes, zone settings, doors, objects, ground spawns, traps, fishing and foraging. It also has accounts, characters and guilds, which are not content.
+peqphpeditor also has, among others: what merchants sell, spell sets, factions themselves, items, spells, recipes, zone settings, objects, ground spawns, traps, fishing and foraging. It also has accounts, characters and guilds, which are not content.
 
 A first idea of where these fit; nothing here is decided:
 
-- **They have a place in the zone** (doors, objects, ground spawns, traps): click them in the 3D view, like an NPC. This is where VisualEQ beats a web page.
+- **They have a place in the zone** (objects, ground spawns, traps): click them in the 3D view, like an NPC or a door. This is where VisualEQ beats a web page.
 - **They belong to an NPC** (what a merchant sells, a spell set): in that NPC's panel.
 - **They belong to the zone** (its settings, fishing, foraging): one panel for the zone.
 - **They belong to no zone** (items, spells, recipes, factions): they need a place of their own, reachable without loading a zone. That is a new part of the screen, so sketch it first.

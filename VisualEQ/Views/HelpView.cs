@@ -77,17 +77,17 @@ namespace VisualEQ.Views
                 Row("W A S D", "Move; with Shift faster");
                 Row("Right-drag", "Look around (or the arrow keys)");
                 Row("Space", "Fly to where the mouse points");
-                Row("F", "Fly to the picked NPC");
+                Row("F", "Fly to the picked NPC or door");
                 Row("Home", "Go high above the zone");
                 Row("P", "Gravity on or off");
             }
             if (Part("Changing things with the mouse", true))
             {
-                Row("Left-click", "Pick an NPC, a point of a route or a zone line");
+                Row("Left-click", "Pick an NPC, a point of a route, a zone line or a door");
                 Row("Left-drag", "Move it over the ground");
                 Row("Ctrl + drag", "Move it, but keep its height");
                 Row("Alt + drag", "Move it up, down and sideways as you see it");
-                Row("Wheel + drag", "Push it away or pull it closer");
+                Row("Wheel + drag", "Push it away or pull it closer. A door: higher or lower");
                 Row("Ctrl + dbl-click", "Put a new NPC there");
                 Row("Double-click", "While drawing a route: add a point there");
             }
@@ -95,8 +95,8 @@ namespace VisualEQ.Views
             {
                 Row("E", "Editing on or off");
                 Row("Ctrl+Z / Ctrl+Y", "Undo / redo (on AZERTY, Ctrl+W undoes too)");
-                Row("Ctrl+D", "Duplicate the picked NPC or zone line box");
-                Row("Delete", "Delete the picked NPC");
+                Row("Ctrl+D", "Duplicate the picked NPC, zone line box or door");
+                Row("Delete", "Delete the picked NPC or door");
                 Row("Escape", "Stop dragging or drawing, or close what is picked");
                 Row("F1", "This help");
                 Row("F8", "Trees on or off");
@@ -126,6 +126,14 @@ namespace VisualEQ.Views
                 Line("- \"Doesn't work as a wall\": the server only looks at which side of a wall you are on, and there a part of the zone itself is on that side. Press \"Use ... instead\" to get boxes.");
                 Line("- Red in the list: the line never works, or players land in another line that sends them on at once.");
                 Line("- Where players land is picked and dragged like everything else. \"See where they land\" takes you there, also to another zone.");
+            }
+            if (Part("Doors", false))
+            {
+                Line("- The Doors tab has everything players can click or ride: doors, gates, lifts, levers, teleporters, and things that just stand there. Those with a problem come first, in red.");
+                Line("- However you drag a door, it keeps its height, because it belongs in its doorway. The wheel changes that, or \"Position and tilt\".");
+                Line("- \"Show it open\" moves it the way players see it.");
+                Line("- A purple frame: players don't see it. The View menu hides all doors.");
+                Line("- Saving first writes the old doors to an undo file. Then use #reload static in the zone.");
             }
 
             ImGui.Spacing();

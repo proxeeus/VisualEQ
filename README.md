@@ -3,7 +3,7 @@
 # VisualEQ
 
 **Edit your EQEmu server inside the zone itself.**<br>
-Click an NPC, a route or a zone line in 3D, change it, save it to the database.
+Click an NPC, a route, a zone line or a door in 3D, change it, save it to the database.
 
 ![Server: EQEmu](https://img.shields.io/badge/server-EQEmu-c8942b)
 ![Platforms: Windows, macOS, browser](https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20macOS%20%C2%B7%20browser-555555)
@@ -16,7 +16,7 @@ Click an NPC, a route or a zone line in 3D, change it, save it to the database.
 
 </div>
 
-VisualEQ draws a zone straight from the EverQuest client's files and puts your server's NPCs, routes and zone lines in it.
+VisualEQ draws a zone straight from the EverQuest client's files and puts your server's NPCs, routes, zone lines and doors in it.
 
 > [!IMPORTANT]
 > **No game files are in this repository, and none may be added.** VisualEQ reads your own EverQuest folder, and never
@@ -48,9 +48,10 @@ Click one to enlarge it.
 | **NPCs** | Move, turn, add, duplicate and delete them. Change who spawns at a spot and how often, their looks, combat numbers, behaviour, factions and loot, and which spell set and merchant list they use |
 | **Routes** | Draw new ones and drag their points. See the way the server really leads an NPC around walls. Find the routes that need fixing, and fix them one by one or all the safe ones at once |
 | **Zone lines** | Draw them as boxes or walls, set where players land, and get a warning about those that can't work |
+| **Doors** | Doors, gates, lifts, levers and teleporters, looking and moving like in the game. Move, turn, add, duplicate and delete them, change what they do, their key or lock, and where a teleporter leads |
 
 **Nothing is saved until you press Save to database.** Until then, **Undo** and **Review** take changes back. Fixing
-routes also writes the old ones to an undo file first. Routes used by quests, events and boats are locked.
+routes or saving doors also writes the old ones to an undo file first. Routes used by quests, events and boats are locked.
 
 > [!TIP]
 > A few things are written at once: copies of an NPC or its loot, and new empty loot tables, drops and faction sets.
@@ -61,7 +62,7 @@ routes also writes the old ones to an undo file first. Routes used by quests, ev
 | Needed | For |
 |---|---|
 | An EverQuest client folder (the one with the `.s3d` files) | the zones and models |
-| An EQEmu database, MySQL or MariaDB | NPCs, routes and zone lines. Without one, VisualEQ only shows the empty zones |
+| An EQEmu database, MySQL or MariaDB | NPCs, routes, zone lines and doors. Without one, VisualEQ only shows the empty zones |
 | The server's `quests` folder | finding the routes to fix, and locking those quests use |
 | The server's `maps` folder, next to `quests` | showing the way NPCs really walk |
 
@@ -86,7 +87,7 @@ server in Docker. There, `./eqctl visualeq` builds the Mac app and connects it t
 3. Click something, turn on **Editing** at the top, and change it on the right.
 4. Press **Save to database**, then use `#repop` in game to see your NPCs and routes.
 
-Zone lines take effect when the zone starts again.
+For doors use `#reload static`. Zone lines take effect when the zone starts again.
 
 > [!WARNING]
 > Saving changes the database VisualEQ is connected to. Make a backup first, or try things out on a copy.
@@ -97,11 +98,11 @@ Zone lines take effect when the zone starts again.
 |---|---|
 | **W A S D**, right-drag | Move and look around; **Shift** is faster |
 | **Space** | Fly to where the mouse points |
-| **F** | Fly to the picked NPC |
+| **F** | Fly to the picked NPC or door |
 | Left-click, left-drag | Pick something, move it |
 | **E** | Editing on or off |
 | **Ctrl+Z**, **Ctrl+Y** | Undo, redo |
-| **Ctrl+D** | Duplicate the picked NPC or box |
+| **Ctrl+D** | Duplicate the picked NPC, box or door |
 | **F10** | Change zone |
 | **F1** | All the others |
 
@@ -112,7 +113,7 @@ On a Mac, Cmd works like Ctrl.
 | ✅ Works | 🧪 Not tried yet | ❌ Missing |
 |---|---|---|
 | The Mac app, on a Trilogy server | The new screen on Windows and in the browser | What a merchant sells, and the spells in a spell set |
-| Zones and models of the 2001 client | Clients and databases of later expansions | Items, spells, doors and objects |
+| Zones and models of the 2001 client | Clients and databases of later expansions | Items, spells and objects |
 
 The goal is one editor for everything on the server, in place of a web page full of numbers.
 
@@ -154,7 +155,7 @@ the undo files. The database password is in there too, and never in this reposit
 
 | Folder | What is in it |
 |---|---|
-| `VisualEQ/` | The app: the screen, NPCs, routes, zone lines, saving |
+| `VisualEQ/` | The app: the screen, NPCs, routes, zone lines, doors, saving |
 | `Engine/` | 3D drawing, camera, picking with the mouse |
 | `Database/` | Everything that reads or writes the database |
 | `ConverterCore/`, `LegacyFileReader/`, `ImageLib/` | Reading the client's files |

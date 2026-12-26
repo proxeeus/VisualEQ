@@ -18,7 +18,7 @@ using static VisualEQ.Engine.Globals;
 
 namespace VisualEQ
 {
-    public class Controller : Engine.IController
+    public partial class Controller : Engine.IController
     {
         public readonly EngineCore Engine = new EngineCore();
 
@@ -765,6 +765,8 @@ namespace VisualEQ
                 zp.SetKeepZ(e.CurrentKeepZ);
             }
 
+            RestoreDoors(buffer);
+
             PendingBuffer = buffer;
             BufferChanged?.Invoke();
             // No MarkBufferDirty — buffer is already on disk from the previous session.
@@ -934,6 +936,8 @@ namespace VisualEQ
                 }
             }
 
+            TakeBackDoors();
+
             // Replaced grids last, because the loops above work on the new waypoints.
             foreach (var r in PendingBuffer.GridRewrites.Values)
                 GridRewriteAction.SetInScene(this, r.GridId, r.ZoneId, r.Original, r.OriginalType);
@@ -1025,6 +1029,7 @@ namespace VisualEQ
                 UpdateSpawnMarkers();
                 UpdatePathGrids();
                 UpdateZonePoints();
+                UpdateDoors();
                 FlushBufferIfNeeded();
             };
             modelSelector = new ModelSelector(Engine, CharacterModels);
@@ -1041,6 +1046,8 @@ namespace VisualEQ
             // Turn a completed drag into a SpawnMoveAction and apply it. In 5.4 this will
             // also push onto the undo stack.
             modelSelector.OnDragCompleted += HandleDragCompleted;
+
+            SetUpDoors();
 
             // Waypoint editor mirrors the same wiring.
             Engine.WaypointEditor.EditModeEnabled = Settings.EditModeEnabled;
@@ -1316,6 +1323,7 @@ namespace VisualEQ
             Engine?.WaypointEditor?.ClearSelection();
             Engine?.ZonePointEditor?.ClearSelection();
             ZonePointManager?.ClearSelection();
+            DoorManager.ClearSelection();
             SelectGrid(null);
             SelectionCleared?.Invoke();
         }
@@ -1324,6 +1332,7 @@ namespace VisualEQ
         // wall-aware logic as the sidebar list's click-to-fly. Called by the F hotkey.
         public void FrameSelection()
         {
+            if (DoorManager.Selected != null) { FrameDoor(DoorManager.Selected); return; }
             var sp = SpawnManager.Selected;
             if (sp == null) return;
 
@@ -1611,6 +1620,8 @@ namespace VisualEQ
                         zp.MarkSaved();
             }
 
+            KeepSavedDoors(result?.DoorIds);
+
             if (result != null)
             {
                 if (result.InsertedIdMap != null)
@@ -1846,6 +1857,7 @@ namespace VisualEQ
             Engine.SetPathGridLines(emptyLines);
             Engine.SetZonePointPrimitives(emptyLines, emptyTris);
 
+            ClearDoors();
             Engine.ClearScene();
             CharacterModels.Clear();
             _modelCache.Clear();
@@ -2160,6 +2172,7 @@ namespace VisualEQ
 
             LoadZoneSpawnsSync(name);
             LoadZonePointsSync(name);
+            LoadDoorsSync(name);
             // Recent-zones tracking lives in LoadZone (called above) so every
             // load path is covered.
         }
@@ -2430,6 +2443,7 @@ namespace VisualEQ
         public void DeleteSelectedSpawn()
         {
             if (!EditModeEnabled) return;
+            if (DoorManager.Selected != null) { DeleteDoor(DoorManager.Selected); return; }
             if (NpcShown?.Invoke() == false) return;
             var sp = SpawnManager.Selected;
             if (sp == null) return;
@@ -2631,7 +2645,8 @@ namespace VisualEQ
 
         public void DuplicateSelected()
         {
-            if (ZonePointManager.Selected != null) DuplicateSelectedBox();
+            if (DoorManager.Selected != null) DuplicateDoor(DoorManager.Selected);
+            else if (ZonePointManager.Selected != null) DuplicateSelectedBox();
             else DuplicateSelectedSpawn();
         }
 
@@ -2977,6 +2992,7 @@ namespace VisualEQ
             // full scene.
             LoadZoneGridsSync(CurrentZoneName);
             LoadZonePointsSync(CurrentZoneName);
+            LoadDoorsSync(CurrentZoneName);
         }
 
         // Fetches all spawn data for zoneName and places model instances in the scene. Blocks the
@@ -3095,6 +3111,7 @@ namespace VisualEQ
             {
                 LoadZoneSpawnsSync(CurrentZoneName);
                 LoadZonePointsSync(CurrentZoneName);
+                LoadDoorsSync(CurrentZoneName);
             }
         }
 

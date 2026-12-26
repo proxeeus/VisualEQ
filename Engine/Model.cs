@@ -20,6 +20,7 @@ namespace VisualEQ.Engine
 
         public void Add(Mesh mesh) => Meshes.Add(mesh);
 
-        public void Draw(Matrix4x4 projView, bool forward) => Meshes.ForEach(mesh => mesh.Draw(projView, Transform, forward));
+        public void Draw(Matrix4x4 projView, bool forward) => Draw(projView, Transform, forward);
+        public void Draw(Matrix4x4 projView, Matrix4x4 transform, bool forward) => Meshes.ForEach(mesh => mesh.Draw(projView, transform, forward));
     }
 }
