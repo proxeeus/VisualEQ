@@ -112,7 +112,7 @@ namespace VisualEQ
         static void ListAvailableModels(string zoneName, ClientAssets assets)
         {
             foreach (var archive in assets.ModelsFor(zoneName).GroupBy(x => x.Value, x => x.Key)
-                .OrderBy(x => ClientAssets.IsOwn(x.Key, zoneName) ? 0 : 1).ThenBy(x => x.Key))
+                .OrderBy(x => assets.IsOwn(x.Key, zoneName) ? 0 : 1).ThenBy(x => x.Key))
                 WriteLine($"{archive.Key}: {string.Join(" ", archive.OrderBy(x => x))}");
 
             WriteLine("\nTo put one of them in the zone: dotnet run <zone_name> <model_name>");
