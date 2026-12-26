@@ -31,6 +31,7 @@ namespace VisualEQ.Engine
             Material.SetModelMatrix(modelMat);
             Material.SetInterpolation(frame - MathF.Floor(frame));
             Geometry.Draw(aniData, (int)frame % aniData.FrameCount);
+            Material.Done();
         }
     }
 }

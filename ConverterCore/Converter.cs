@@ -725,11 +725,7 @@ namespace VisualEQ.ConverterCore
                 var meshf = meshesToProcess[i].Mesh;
                 if (meshf == null) return; // Skip unresolved mesh — matches the null-guard in the animationBuffers loop above.
                 var omats = meshf.TextureListReference.Value.References.Select(matref =>
-                {
-                    // Never `transparent`: that draws without leaving pixels out, so NPCs come out
-                    // half see-through, and slowly.
-                    return CharacterMaterial(wld, textures, MaterialName(matref.Name), matref.Value);
-                }).ToList();
+                    CharacterMaterial(wld, textures, MaterialName(matref.Name), matref.Value)).ToList();
                 var offset = 0U;
                 meshf.PolyTexs.ForEach(v =>
                 {
@@ -801,20 +797,36 @@ namespace VisualEQ.ConverterCore
                 case 0x80000016:
                 case 0x80000019:
                     return true;
-                // The client blends these with what is behind them (fairy wings, ghosts). Characters
-                // are not blended here, so leaving out the background color comes closest.
-                case 0x8000000B:
-                case 0x80000017:
-                    return true;
                 default:
                     return false;
+            }
+        }
+
+        // The drawing methods that let what is behind show through, from the same table: bit
+        // 0x1000000. The opacity is in bits 16-19, in sixteenths. With bit 0x100000 the client adds
+        // the picture to what is behind it (eqgfx_dx7 0x10048cdf) and counts one sixteenth more
+        // (0x1000d0e4): ghosts, fairy wings.
+        static OESEffect Blending(uint method)
+        {
+            switch (method)
+            {
+                case 0x80000005: // 0x1280557: water and air elementals
+                    return new OESEffect("blended") { ["opacity"] = 8 / 16f };
+                case 0x8000000B: // 0x13b0557: the ghost ship
+                case 0x80000017: // 0x11b0507: spectral iksar and sarnaks
+                    return new OESEffect("added") { ["opacity"] = 12 / 16f };
+                default:
+                    return null;
             }
         }
 
         static OESMaterial CharacterMaterial(Wld wld, ITextureStore textures, string name, Fragment30 material)
         {
             var filename = material.Reference.Value.Reference.Value.References[0].Value.Filenames[0];
-            return new OESMaterial(HasHoles(material.Flags), false, false) { new OESMaterialName(name), new OESTexture(textures.Add(wld.S3D, filename)) };
+            var blending = Blending(material.Flags);
+            var ret = new OESMaterial(HasHoles(material.Flags), blending != null, false) { new OESMaterialName(name), new OESTexture(textures.Add(wld.S3D, filename)) };
+            if (blending != null) ret.Add(blending);
+            return ret;
         }
 
         // Non-skeletal actors (BOAT, SHIP, EYE_OF_ZOMM, ...) — the Fragment14
@@ -829,12 +841,7 @@ namespace VisualEQ.ConverterCore
             if (mesh == null || mesh.TextureListReference.Value == null) return;
 
             var omats = mesh.TextureListReference.Value.References.Select(matref =>
-            {
-                var tfn = matref.Value.Reference.Value.Reference.Value.References[0].Value.Filenames[0];
-                var tf = matref.Value.Flags;
-                var transparent = (tf & 7) == 7;
-                return new OESMaterial(transparent, transparent, false) { new OESTexture(textures.Add(wld.S3D, tfn)) };
-            }).ToList();
+                CharacterMaterial(wld, textures, MaterialName(matref.Name), matref.Value)).ToList();
 
             // Flatten every vertex to the interleaved (pos, normal, uv) format the loader
             // expects. No bone matrix — static meshes bake their world-space verts as-is.
