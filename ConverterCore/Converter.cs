@@ -702,13 +702,17 @@ namespace VisualEQ.ConverterCore
                     if (stripped == assetName) { f36HelmetGroup[mi] = OESMeshGroups.Body; continue; }
                     if (stripped == assetName + "01") { f36HelmetGroup[mi] = OESMeshGroups.Robe; continue; }
                     // {race}HE00 pattern → base head (group 1)
-                    // {race}HE## for ## > 00 → helmet secondary (group nextSecondary)
+                    // {race}HE## for ## > 00 → helmet secondary (group nextSecondary), unless the
+                    // skeleton lists it: then it is a part of the body. The wings of pixies and
+                    // faeries are PIFHE01 and FAFHE01. The client only ever swaps the head.
                     if (stripped.Length == assetName.Length + 4 && stripped.StartsWith(assetName + "HE"))
                     {
                         var suffix = stripped.Substring(assetName.Length + 2, 2);
                         if (int.TryParse(suffix, out var num))
                         {
-                            f36HelmetGroup[mi] = num == 0 ? OESMeshGroups.Head : nextSecondary++;
+                            f36HelmetGroup[mi] = num == 0 ? OESMeshGroups.Head
+                                : mi < f10.Meshes.Length ? OESMeshGroups.Always
+                                : nextSecondary++;
                             continue;
                         }
                     }

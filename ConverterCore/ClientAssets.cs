@@ -102,12 +102,8 @@ namespace VisualEQ.ConverterCore
         //      nothing; the editor borrows the model so that you still see the spawn.
         public Dictionary<string, string> ModelsFor(string zone)
         {
-            var own = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { $"{zone}_chr" };
-            // butcher2_chr, skyshrine2_chr, ... are the zone's second file. qeynos2 is a zone.
-            if (!HasZone($"{zone}2")) own.Add($"{zone}2_chr");
-
             int Rank(string archive, int score) =>
-                own.Contains(archive) ? 0 : score < AnimationScore ? 3 : IsGlobal(archive) ? 1 : 2;
+                IsOwn(archive, zone) ? 0 : score < AnimationScore ? 3 : IsGlobal(archive) ? 1 : 2;
 
             return Models.Result
                 .SelectMany(archive => archive.Value.Select(model => (Archive: archive.Key, Model: model.Key, Score: model.Value)))
@@ -119,8 +115,10 @@ namespace VisualEQ.ConverterCore
                     StringComparer.OrdinalIgnoreCase);
         }
 
-        public static bool IsOwn(string archive, string zone) =>
-            string.Equals(archive, $"{zone}_chr", StringComparison.OrdinalIgnoreCase);
+        // butcher2_chr, skyshrine2_chr, ... are the zone's second file. qeynos2 is a zone.
+        public bool IsOwn(string archive, string zone) =>
+            string.Equals(archive, $"{zone}_chr", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(archive, $"{zone}2_chr", StringComparison.OrdinalIgnoreCase) && !HasZone($"{zone}2");
 
         static bool IsGlobal(string archive) => archive.StartsWith("global", StringComparison.OrdinalIgnoreCase);
 

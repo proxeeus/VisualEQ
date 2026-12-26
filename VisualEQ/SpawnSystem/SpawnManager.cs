@@ -317,12 +317,13 @@ namespace VisualEQ.SpawnSystem
         }
 
         // Resolves a race's candidate list to a single chr code. Two-pass:
-        //   1) Prefer a candidate that the zone's own character file declares.
+        //   1) Prefer a candidate that the zone's own character files declare (King Dain's is in
+        //      thurgadinb2_chr).
         //   2) Fall back to the first candidate present in availableModels from any source.
         // Pass 1 disambiguates one-race-two-meshes cases (race 42 → WOL classic vs WOF
         // Kunark scaled wolf) where borrowing models from other zones would otherwise
         // leak the wrong-region mesh into a zone that has its own variant.
-        static string ResolveChosenCode(
+        string ResolveChosenCode(
             List<string> triedCodes,
             Dictionary<string, string> availableModels,
             string zoneName)
@@ -332,7 +333,7 @@ namespace VisualEQ.SpawnSystem
             {
                 foreach (var candidate in triedCodes)
                 {
-                    if (availableModels.TryGetValue(candidate, out var archive) && ClientAssets.IsOwn(archive, zoneName))
+                    if (availableModels.TryGetValue(candidate, out var archive) && Assets.IsOwn(archive, zoneName))
                     {
                         return candidate;
                     }
