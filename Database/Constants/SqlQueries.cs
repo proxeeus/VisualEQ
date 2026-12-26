@@ -715,6 +715,31 @@ namespace VisualEQ.Database.Constants
             INSERT INTO grid (id, zoneid, type, type2)
             VALUES (@Id, @ZoneId, @Type, @Type2)";
 
+        // "+ 0e0": a plain FLOAT column is sent rounded to six digits.
+        const string DoorColumns = @"
+                id AS Id, doorid AS DoorId, zone AS Zone, version AS Version, name AS Name,
+                pos_y + 0e0 AS PosY, pos_x + 0e0 AS PosX, pos_z + 0e0 AS PosZ, heading + 0e0 AS Heading,
+                opentype AS OpenType, guild AS Guild, lockpick AS LockPick, keyitem AS KeyItem, nokeyring AS NoKeyRing,
+                triggerdoor AS TriggerDoor, triggertype AS TriggerType, disable_timer AS DisableTimer, doorisopen AS DoorIsOpen,
+                door_param AS DoorParam, dest_zone AS DestZone, dest_instance AS DestInstance,
+                dest_x + 0e0 AS DestX, dest_y + 0e0 AS DestY, dest_z + 0e0 AS DestZ, dest_heading + 0e0 AS DestHeading,
+                invert_state AS InvertState, incline AS Incline, size AS Size, buffer + 0e0 AS Buffer,
+                client_version_mask AS ClientVersionMask, is_ldon_door AS IsLdonDoor, close_timer_ms AS CloseTimerMs,
+                dz_switch_id AS DzSwitchId, min_expansion AS MinExpansion, max_expansion AS MaxExpansion,
+                content_flags AS ContentFlags, content_flags_disabled AS ContentFlagsDisabled";
+
+        // Every version and expansion, not only what the server loads now.
+        public const string GetDoors = "SELECT" + DoorColumns + @"
+            FROM doors
+            WHERE zone = @ZoneName
+            ORDER BY doorid, version";
+
+        public const string GetItemNames = "SELECT id AS Id, Name AS Name FROM items WHERE id IN @Ids";
+
+        public const string GetDoorsById = "SELECT" + DoorColumns + @"
+            FROM doors
+            WHERE id IN @Ids";
+
         // Trilogy client's server-side zone-crossing triggers. Columns aliased so Dapper
         // maps deterministically regardless of MySQL's platform-dependent case handling.
         public const string GetTrilogyZonePoints = @"

@@ -25,6 +25,9 @@ namespace VisualEQ.EditSystem
             public int GridMetaRowsWritten;
             public int GridRewritesWritten;       // grids whose waypoints were all replaced
             public string UndoFile;               // SQL that puts those grids back
+            public int DoorsWritten;              // changed, added and deleted
+            public string DoorUndoFile;
+            public System.Collections.Generic.Dictionary<int, int> DoorIds;     // new doors: id until now to doors.id
             public int ZonePointRowsWritten;      // UPDATEs on existing rows
             public int ZonePointInsertsWritten;
             public int ZonePointDeletesWritten;
@@ -95,6 +98,10 @@ namespace VisualEQ.EditSystem
                     var rewrites = buffer.GridRewrites.Values.ToList();
                     var undo = rewrites.Count == 0 ? null
                         : await GridRewriteCommitter.PrepareAsync(connection, zoneName, rewrites);
+                    // The table of the doors neither.
+                    var doors = buffer.Doors.Values.ToList();
+                    var doorUndo = doors.Count == 0 ? null
+                        : await DoorCommitter.PrepareAsync(connection, zoneName, doors);
 
                     using (var tx = connection.BeginTransaction())
                     {
@@ -700,6 +707,9 @@ namespace VisualEQ.EditSystem
                                     tx);
                             }
 
+                            // Last: a failure of anything above leaves them alone.
+                            var doorIds = await DoorCommitter.WriteAsync(connection, tx, doors);
+
                             tx.Commit();
                             return new Result
                             {
@@ -714,6 +724,9 @@ namespace VisualEQ.EditSystem
                                 GridEntryDeletesWritten  = gridEntryDeletes,
                                 GridMetaRowsWritten      = gridMetaRows,
                                 GridRewritesWritten      = gridRewrites,
+                                DoorsWritten             = doors.Count,
+                                DoorUndoFile             = doorUndo?.File,
+                                DoorIds                  = doorIds,
                                 UndoFile                 = undo?.File,
                                 ZonePointRowsWritten     = zonePointRows,
                                 ZonePointInsertsWritten  = zonePointInserts,
@@ -740,20 +753,22 @@ namespace VisualEQ.EditSystem
                         {
                             try { tx.Rollback(); }
                             catch (Exception rbEx) { Console.WriteLine($"[EditCommitter] Rollback failed: {rbEx.Message}"); }
-                            if (undo == null) return new Result { Success = false, Error = ex.Message };
-                            try
+                            // What a rollback can't bring back.
+                            var error = ex.Message;
+                            foreach (var (way, what) in new[] { (undo, "cleaned grids"), (doorUndo, "doors") })
                             {
-                                await GridRewriteCommitter.RestoreAsync(connection, undo);
-                                return new Result { Success = false, Error = $"{ex.Message} The cleaned grids were put back as they were." };
-                            }
-                            catch (Exception undoEx)
-                            {
-                                return new Result
+                                if (way == null) continue;
+                                try
                                 {
-                                    Success = false,
-                                    Error = $"{ex.Message} Putting the cleaned grids back failed too ({undoEx.Message}). Their old waypoints are in {undo.File}",
-                                };
+                                    await GridRewriteCommitter.RestoreAsync(connection, way);
+                                    error += $" The {what} were put back as they were.";
+                                }
+                                catch (Exception undoEx)
+                                {
+                                    error += $" Putting the {what} back failed too ({undoEx.Message}). How they were is in {way.File}";
+                                }
                             }
+                            return new Result { Success = false, Error = error };
                         }
                     }
                 }

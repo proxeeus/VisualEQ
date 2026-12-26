@@ -108,12 +108,20 @@ namespace VisualEQ.Engine
         // landed dead-center on a farther model behind it.
         public bool TrySelect(int mouseX, int mouseY)
         {
-            if (models.Count == 0)
-            {
-                if (selectedModel != null) SelectModel(null);
-                return false;
-            }
+            var best = Pick(mouseX, mouseY).Model;
+            SelectModel(best);
+            return best != null;
+        }
 
+        // How far away the spawn under the mouse is, or null.
+        public float? PickDistance(int mouseX, int mouseY)
+        {
+            var (model, distance) = Pick(mouseX, mouseY);
+            return model == null ? (float?)null : distance;
+        }
+
+        (AniModelInstance Model, float Distance) Pick(int mouseX, int mouseY)
+        {
             var rayOrigin = Camera.Position + new Vector3(0, 0, FpsCamera.CameraHeight);
             var rayDir    = ScreenToWorldRay(mouseX, mouseY);
 
@@ -187,14 +195,7 @@ namespace VisualEQ.Engine
                 }
             }
 
-            if (best != null)
-            {
-                SelectModel(best);
-                return true;
-            }
-
-            if (selectedModel != null) SelectModel(null);
-            return false;
+            return (best, bestCamDist);
         }
 
         // Read-only vs edit mode gate. When false, StartDrag is a no-op — clicks still

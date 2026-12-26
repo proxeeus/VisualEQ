@@ -155,24 +155,8 @@ namespace VisualEQ.ConverterCore
                         objname = objname.Substring(0, objname.Length - "_ACTORDEF".Length);
                     if (string.IsNullOrEmpty(objname) || objMap.ContainsKey(objname)) continue;
 
-                    var pieces = new List<MeshPiece>();
-                    foreach (var r in actor.References)
-                    {
-                        if (r.Value is Fragment2D f2d)
-                        {
-                            var mesh36 = f2d.Reference.Value;
-                            if (mesh36?.TextureListReference.Value != null)
-                                pieces.Add(new MeshPiece(mesh36));
-                        }
-                        else if (r.Value is Fragment11 f11)
-                        {
-                            pieces.AddRange(BakeSkeletalObjectPieces(f11));
-                        }
-                    }
-                    if (pieces.Count == 0) continue;
-
-                    var obj = new OESObject(objname);
-                    CreateMeshAndSkin(wld, obj, pieces);
+                    var obj = BuildObject(wld, objname, actor);
+                    if (obj == null) continue;
                     objMap[objname] = obj;
                     zone.Add(obj);
                 }
@@ -224,6 +208,47 @@ namespace VisualEQ.ConverterCore
 
 
             return zone;
+        }
+
+        // An object that doesn't move, such as a tree, a door or a sword on the ground. Null when it
+        // has nothing to draw. TextureMap must hold the textures of `wld`.
+        OESObject BuildObject(Wld wld, string name, Fragment14 actor)
+        {
+            var pieces = new List<MeshPiece>();
+            foreach (var r in actor.References)
+            {
+                if (r.Value is Fragment2D f2d)
+                {
+                    var mesh36 = f2d.Reference.Value;
+                    if (mesh36?.TextureListReference.Value != null)
+                        pieces.Add(new MeshPiece(mesh36));
+                }
+                else if (r.Value is Fragment11 f11)
+                {
+                    pieces.AddRange(BakeSkeletalObjectPieces(f11));
+                }
+            }
+            if (pieces.Count == 0) return null;
+
+            var obj = new OESObject(name);
+            CreateMeshAndSkin(wld, obj, pieces);
+            return obj;
+        }
+
+        // One object on its own, or null when it is damaged or has nothing to draw.
+        public OESObject BuildObject(Wld wld, string name, Fragment14 actor, ITextureStore textures)
+        {
+            try
+            {
+                TextureMap = wld.GetFragments<Fragment03>().SelectMany(x => x.Fragment.Filenames).Distinct()
+                    .ToDictionary(fn => (wld.S3D.Filename, fn), fn => textures.Add(wld.S3D, fn));
+                return BuildObject(wld, name, actor);
+            }
+            catch (Exception ex)
+            {
+                WriteLine($"[Converter] Skipping object '{name}' in {wld.S3D.Filename}: {ex.GetType().Name}: {ex.Message}");
+                return null;
+            }
         }
 
         // Every character of an archive set with every idle animation, for Convert().

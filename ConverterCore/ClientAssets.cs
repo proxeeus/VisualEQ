@@ -26,6 +26,10 @@ namespace VisualEQ.ConverterCore
             new Dictionary<(string, string, bool), Lazy<OESCharacter>>();
         readonly Task<Dictionary<string, Dictionary<string, int>>> Models;
 
+        // What the client has open in every zone (0x4093f8): items first, then monsters.
+        static readonly string[] SharedObjectNames = { "gequip", "gequip2", "gequip3", "sky", "global4_chr", "global6_chr", "global_chr" };
+        readonly Lazy<List<Wld>> SharedObjects;
+
         public ClientAssets(string basePath)
         {
             BasePath = basePath;
@@ -43,6 +47,7 @@ namespace VisualEQ.ConverterCore
                 if (File.Exists(path)) Armor.Add(new CharacterArchive(name, new[] { path }, None, None));
             }
             Models = Task.Run(() => IndexModels());
+            SharedObjects = new Lazy<List<Wld>>(() => SharedObjectNames.SelectMany(x => ObjectModels.Open(basePath, x)).ToList());
         }
 
         public bool HasZone(string name) => Zones.Contains(name, StringComparer.OrdinalIgnoreCase);
@@ -50,6 +55,9 @@ namespace VisualEQ.ConverterCore
         public OESZone BuildZone(string name) =>
             new Converter(BasePath).BuildZone(name, Textures)
             ?? throw new FileNotFoundException($"No zone '{name}' in '{BasePath}'.");
+
+        // The models that doors can have in a zone. Opens the zone's files, so keep the result.
+        public ObjectModels ObjectsFor(string zone) => new ObjectModels(BasePath, zone, SharedObjects.Value, Textures);
 
         // Everything a character needs in one pose, or null when its data is damaged. Kept until
         // ReleaseCharacters, because each armor and face of a race asks for the same one.

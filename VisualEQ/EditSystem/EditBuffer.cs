@@ -67,7 +67,7 @@ namespace VisualEQ.EditSystem
         //         EditCommitter guards the UPDATE with "Current != Original" so
         //         a legacy buffer never wipes an unrelated spawn's pathgrid.
         //   v16 — adds GridRewrites: all waypoints of a grid replaced at once (Grid Health).
-        public const int CurrentSchemaVersion = 16;
+        public const int CurrentSchemaVersion = 17;
         public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
         public Dictionary<int, SpawnEdit> Spawns { get; set; } = new Dictionary<int, SpawnEdit>();
@@ -115,6 +115,9 @@ namespace VisualEQ.EditSystem
         // Grids whose waypoints were all replaced at once, by grid id. Committed before the
         // per-waypoint changes above, which refer to the new waypoints.
         public Dictionary<int, GridRewrite> GridRewrites { get; set; } = new Dictionary<int, GridRewrite>();
+
+        // Changed, new and deleted doors, by doors.id. New ones have an id below 0.
+        public Dictionary<int, DoorEdit> Doors { get; set; } = new Dictionary<int, DoorEdit>();
 
         // Pending changes to single waypoints, or to the type, of a grid.
         public bool HasWaypointEdits(int gridId) =>
@@ -175,7 +178,7 @@ namespace VisualEQ.EditSystem
             Npcs.Count == 0 && NpcFactionEntries.Count == 0 &&
             LootTableEntries.Count == 0 && LootDropEntries.Count == 0 &&
             LootTables.Count == 0 && NpcFactions.Count == 0 &&
-            SpawnEntries.Count == 0;
+            SpawnEntries.Count == 0 && Doors.Count == 0;
         public int TotalPending =>
             Spawns.Count + SpawnDeletes.Count + SpawnInserts.Count + GridEntries.Count +
             ZonePoints.Count + ZonePointInserts.Count + ZonePointDeletes.Count +
@@ -184,7 +187,7 @@ namespace VisualEQ.EditSystem
             Npcs.Count + NpcFactionEntries.Count +
             LootTableEntries.Count + LootDropEntries.Count +
             LootTables.Count + NpcFactions.Count +
-            SpawnEntries.Count;
+            SpawnEntries.Count + Doors.Count;
 
         // Composite key helper for npc_faction_entries: (npcFactionId, factionId).
         public static string NpcFactionEntryKey(int npcFactionId, int factionId) =>
@@ -206,6 +209,13 @@ namespace VisualEQ.EditSystem
         // Composite key helper for spawnentry ops: (spawngroupID, npcID).
         public static string SpawnEntryKey(int spawnGroupId, int npcId) =>
             $"{spawnGroupId}:{npcId}";
+    }
+
+    // The row as the database has it (null: a new door) and as it will be (null: deleted).
+    public class DoorEdit
+    {
+        public Database.Models.Door Original { get; set; }
+        public Database.Models.Door Current { get; set; }
     }
 
     public class SpawnEdit
