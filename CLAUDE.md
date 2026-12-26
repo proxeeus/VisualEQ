@@ -198,7 +198,7 @@ Foundation for the eventual NPC editor. Every `npc_types` field that affects the
    - 1 = base head + hair (render when no helmet replaces it)
    - 2, 3, 4, ... = numbered helmet variants (render when `helmTexture == group - 1`)
    - 1000 = robe body, 1001 = always render (unrecognised sub-meshes)
-5. **Character material flags** — `HasHoles`: only the drawing methods that the client's table (`0x410d41`) marks as see-through set `AlphaMask`. Ordinary skin is `0x80000014`: solid, and its first palette color is a real one. `Transparent` is deliberately NOT set on characters (it would produce semi-transparent NPCs).
+5. **Character material flags** — `HasHoles`: only the drawing methods that the client's table (`0x410d41`) marks as see-through set `AlphaMask`. Ordinary skin is `0x80000014`: solid, and its first palette color is a real one. Ghosts, wings, water and air elementals are blended with what is behind them: `Blending` reads that from the same table and adds an `OESEffect` (`added` or `blended`, with an `opacity`), which `Loader` turns into a `BlendedMaterial`. Those also have `Transparent` set, no other character material does.
 6. **Animation baking** — one vertex buffer per frame, of one animation (`AnimationPlan.Standing` / `SeatedFor`). `ConverterApp` uses `AnimationPlan.Everything`.
 7. **Donor files** — `Converter.DonorNames`: tracks missing from a model's own file are looked up in `global_chr` and `global3_chr`, for every character. Zone chr files declare skeletons for FPM/QCF/QCM/FEM/GFF/etc. whose animation tracks live in `global_chr.wld` under the ELM/ELF donor prefix; without them those races T-pose. `global3_chr` has no models, only tracks added to the shared skeletons later (`P07`, `P08`, `O02`, `O03`, `S05`-`S28`).
 

@@ -113,6 +113,9 @@ void main() {
 
         public abstract void Use(Matrix4x4 projView, MaterialUse use);
 
+        // After the drawing: puts back what Use changed in OpenGL for this material alone.
+        public virtual void Done() { }
+
         public void SetModelMatrix(Matrix4x4 modelMat)
         {
             StaticProgram?.SetUniform("uModelMat", modelMat);

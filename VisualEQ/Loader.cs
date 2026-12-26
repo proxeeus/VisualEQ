@@ -322,6 +322,9 @@ namespace VisualEQ
                         return mat.AlphaMask
                             ? (Material)new DeferredDiffuseMaskedMaterial(textures, aniSpeed)
                             : new DeferredDiffuseMaterial(textures, aniSpeed);
+                case "blended":
+                case "added":
+                    return new BlendedMaterial(textures[0], effect.Name == "added", effect.Get<float>("opacity"));
                 case "diffuse+normal":
                     return new DeferredDiffuseNormalMaterial(textures);
                 case "fire":

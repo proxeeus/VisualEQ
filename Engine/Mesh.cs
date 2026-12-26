@@ -50,6 +50,7 @@ namespace VisualEQ.Engine
             Material.SetModelMatrix(modelMat);
 
             Vao.Bind(() => GL.DrawElements(PrimitiveType.Triangles, IndexBuffer.Length, DrawElementsType.UnsignedInt, IntPtr.Zero));
+            Material.Done();
         }
     }
 }
