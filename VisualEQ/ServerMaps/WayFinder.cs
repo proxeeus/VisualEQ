@@ -55,6 +55,33 @@ namespace VisualEQ.ServerMaps
             return start && end ? NoWay.Apart : start ? NoWay.EndOff : end ? NoWay.StartOff : NoWay.BothOff;
         }
 
+        // For questions about many places at once: the polygon a place belongs to, and those connected to it.
+        public long PolyAt(Vector3 p) => _nav.PolyAt(p);
+        public HashSet<long> ConnectedTo(long poly) => _nav.ConnectedTo(poly);
+
+        // Where the server puts an NPC that comes from the height `z`: on the nearest floor below, or if there
+        // is none on the nearest above (Map::FindBestZ). Null where the zone has no ground.
+        public float? GroundAt(float x, float y, float z)
+        {
+            if (_collider == null) return null;
+            var down = new Vector3(0, 0, -1);
+            var below = _collider.FindIntersection(new Vector3(y, x, z + 1), down);
+            if (below != null) return below.Value.Item2.Z;
+
+            // Triangles only stop rays on their front, so look for the lowest one from above.
+            float? lowest = null;
+            var from = Highest;
+            for (var i = 0; i < 30; i++)
+            {
+                var hit = _collider.FindIntersection(new Vector3(y, x, from), down);
+                if (hit == null || hit.Value.Item2.Z < z) break;
+                lowest = hit.Value.Item2.Z;
+                from = hit.Value.Item2.Z - 0.5f;
+            }
+            return lowest;
+        }
+        const float Highest = 20000f;
+
         // How far an NPC walks to get there; null when there is no way.
         public float? Length(Vector3 from, Vector3 to)
         {

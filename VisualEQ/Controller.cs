@@ -203,6 +203,7 @@ namespace VisualEQ
                 Console.WriteLine("[Controller] EnterGridMode ignored — edit mode is off.");
                 return;
             }
+            StopDrawingArea();
             _gridModeActive = true;
             GridModeChanged?.Invoke(true);
         }
@@ -240,6 +241,7 @@ namespace VisualEQ
         public void EnterCreationMode(CreationMode m)
         {
             if (m == ActiveCreation) return;
+            StopDrawingArea();
             ActiveCreation = m;
             _creationDragStart = _creationDragCurrent = null;
             CreationModeChanged?.Invoke(m);
@@ -766,6 +768,7 @@ namespace VisualEQ
             }
 
             RestoreDoors(buffer);
+            RestoreAreas(buffer);
 
             PendingBuffer = buffer;
             BufferChanged?.Invoke();
@@ -937,6 +940,7 @@ namespace VisualEQ
             }
 
             TakeBackDoors();
+            TakeBackAreas();
 
             // Replaced grids last, because the loops above work on the new waypoints.
             foreach (var r in PendingBuffer.GridRewrites.Values)
@@ -1028,6 +1032,7 @@ namespace VisualEQ
                 Views.ForEach(view => view.Update(Engine.Gui));
                 UpdateSpawnMarkers();
                 UpdatePathGrids();
+                UpdateAreas();
                 UpdateZonePoints();
                 UpdateDoors();
                 FlushBufferIfNeeded();
@@ -1048,6 +1053,7 @@ namespace VisualEQ
             modelSelector.OnDragCompleted += HandleDragCompleted;
 
             SetUpDoors();
+            SetUpAreas();
 
             // Waypoint editor mirrors the same wiring.
             Engine.WaypointEditor.EditModeEnabled = Settings.EditModeEnabled;
@@ -1649,6 +1655,7 @@ namespace VisualEQ
                         if (sp == null) continue;
                         sp.Record.Spawn.Id = kv.Value.SpawnId;
                         sp.Record.Spawn.SpawnGroupId = kv.Value.SpawnGroupId;
+                        KeepAreaOfNew(kv.Key, kv.Value.SpawnGroupId);
                         // Update child spawnentry rows' SpawnGroupId too — kept in sync
                         // so the sidebar's "Spawngroup entries" list reflects the
                         // real group id post-commit.
@@ -1858,6 +1865,7 @@ namespace VisualEQ
             Engine.SetZonePointPrimitives(emptyLines, emptyTris);
 
             ClearDoors();
+            ClearAreas();
             Engine.ClearScene();
             CharacterModels.Clear();
             _modelCache.Clear();
@@ -2173,6 +2181,7 @@ namespace VisualEQ
             LoadZoneSpawnsSync(name);
             LoadZonePointsSync(name);
             LoadDoorsSync(name);
+            LoadAreasSync(name);
             // Recent-zones tracking lives in LoadZone (called above) so every
             // load path is covered.
         }
@@ -2806,6 +2815,7 @@ namespace VisualEQ
                 Variance       = cloned.Spawn.Variance,
                 PathGrid       = cloned.Spawn.PathGrid,
                 Animation      = cloned.Spawn.Animation,
+                Area           = AreaForCopy(src),
                 Entries        = cloned.Entries
                     .Select(e => new EditSystem.SpawnInsertEntry { NpcId = e.Entry.NpcId, Chance = e.Entry.Chance })
                     .ToList(),
@@ -2993,6 +3003,7 @@ namespace VisualEQ
             LoadZoneGridsSync(CurrentZoneName);
             LoadZonePointsSync(CurrentZoneName);
             LoadDoorsSync(CurrentZoneName);
+            LoadAreasSync(CurrentZoneName);
         }
 
         // Fetches all spawn data for zoneName and places model instances in the scene. Blocks the
@@ -3112,6 +3123,7 @@ namespace VisualEQ
                 LoadZoneSpawnsSync(CurrentZoneName);
                 LoadZonePointsSync(CurrentZoneName);
                 LoadDoorsSync(CurrentZoneName);
+                LoadAreasSync(CurrentZoneName);
             }
         }
 
@@ -3500,7 +3512,8 @@ namespace VisualEQ
                 else
                 {
                     var sp = SpawnManager.Selected;
-                    if (sp != null && sp.Record.Waypoints.Count > 0)
+                    // The server ignores the route of an NPC that wanders in an area.
+                    if (sp != null && sp.Record.Waypoints.Count > 0 && !WandersNow(sp))
                     {
                         sourceWaypoints = sp.Record.Waypoints;
                         gridType = sp.Record.Grid?.Type;

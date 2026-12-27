@@ -18,6 +18,8 @@ namespace VisualEQ.Settings
 
         public bool ShowPathGrids { get; set; } = true;
         public bool ShowDoors { get; set; } = true;
+        // Every area NPCs wander in, not only that of the picked one.
+        public bool ShowAreas { get; set; } = false;
         public bool ShowSpawnList { get; set; } = true;
 
         // Root of the user's EverQuest install that zones and models are read from.

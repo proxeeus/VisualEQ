@@ -118,6 +118,15 @@ namespace VisualEQ.Views
                 Line("- The lines show the way the server leads the NPCs, around walls. Red: it finds no way there, and the NPC goes straight. Faint: the NPCs pick their points at random, or don't walk. Magenta: no NPC uses the route.");
                 Line("- Saving first writes the old points to an undo file.");
             }
+            if (Part("Areas where NPCs wander", false))
+            {
+                Line("- Pick an NPC and choose \"Wanders in an area\" under Movement. Then drag on the ground, corner to corner. Later, drag a corner to resize the area, or the handle in the middle to move it. The sides always run north-south and east-west.");
+                Line("- Green: the NPC walks there. Red: it has no way there and goes straight, through walls. No color: water, where it never stops.");
+                Line("- The area is where it stops. On the way it may leave it, to get around a wall.");
+                Line("- Spawns of the same group share one area. The panel says so before you change it.");
+                Line("- \"All areas\" in the View menu shows those of the whole zone. Click one to pick an NPC that uses it, and again for the next one there.");
+                Line("- Saving first writes the old areas to an undo file.");
+            }
             if (Part("Zone lines", false))
             {
                 Line("- A box is for a door or portal, a wall for the edge of an outdoor zone. Draw one, or put one where you are.");

@@ -64,6 +64,8 @@ namespace VisualEQ.Views
                 if (sp == null) { Hide(Thing.Npc); return; }
                 ctrl.ZonePointManager.ClearSelection();
                 ctrl.DoorManager.ClearSelection();
+                ctrl.StopDrawingArea();
+                _routeWantedFor = null;
                 DropRoute();
                 Show(Thing.Npc);
             };
@@ -172,6 +174,7 @@ namespace VisualEQ.Views
             {
                 if (_view.Controller.EditModeEnabled) DrawEditModeBorder(viewMin, viewMax);
                 DrawNameplates(gui, _view.Controller, viewMin, viewMax);
+                DrawAreaHandles(gui, viewMin, viewMax);
             }
             RenderDialogs(gui);
             if (!ImGui.IsAnyItemActive() && !_view.Controller.Engine.Gui.KeyboardWanted) FinishEdits();
@@ -194,6 +197,7 @@ namespace VisualEQ.Views
             FinishHeadings();
             FinishHeight();
             FinishDoorEdit();
+            FinishAreaEdit();
         }
 
         void FinishHeadings()
@@ -347,12 +351,14 @@ namespace VisualEQ.Views
                 SettingsManager.Save(s);
             }
             ImGui.Separator();
-            var routes = Option("NPC routes", s.ShowPathGrids, "The lines that show where an NPC walks");
+            var routes = Option("Routes and areas", s.ShowPathGrids, "Where the picked NPC walks or wanders");
+            var areas = Option("All areas", s.ShowAreas, "Everywhere that NPCs wander about. Click one to see whose it is.");
             var picked = Option("Mark the picked NPC", s.ShowSelectedMarker, "Light blue line above it");
             var unsaved = Option("Mark what isn't saved", s.ShowDirtyMarkers, "Orange line above it");
             var stand = Option("Mark stand-ins", s.ShowPlaceholderMarkers, "Yellow line above NPCs whose own model isn't in your client");
-            if ((routes, picked, unsaved, stand) == (s.ShowPathGrids, s.ShowSelectedMarker, s.ShowDirtyMarkers, s.ShowPlaceholderMarkers)) return;
+            if ((routes, areas, picked, unsaved, stand) == (s.ShowPathGrids, s.ShowAreas, s.ShowSelectedMarker, s.ShowDirtyMarkers, s.ShowPlaceholderMarkers)) return;
             s.ShowPathGrids = routes;
+            s.ShowAreas = areas;
             s.ShowSelectedMarker = picked;
             s.ShowDirtyMarkers = unsaved;
             s.ShowPlaceholderMarkers = stand;

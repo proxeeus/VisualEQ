@@ -49,7 +49,7 @@ For anything bigger than a field or a row: sketch it first, agree on it, then bu
 
 ## On the way to replacing peqphpeditor
 
-Today VisualEQ edits spawns, NPCs, routes, zone lines, doors, loot and the factions of an NPC. An NPC's merchant and spell sets can be chosen, but not what is in them.
+Today VisualEQ edits spawns, NPCs, routes, the areas NPCs wander in, zone lines, doors, loot and the factions of an NPC. An NPC's merchant and spell sets can be chosen, but not what is in them.
 
 peqphpeditor also has, among others: what merchants sell, spell sets, factions themselves, items, spells, recipes, zone settings, objects, ground spawns, traps, fishing and foraging. It also has accounts, characters and guilds, which are not content.
 

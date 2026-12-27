@@ -78,6 +78,7 @@ namespace VisualEQ
                     controller.LoadZoneSpawnsSync(zoneName);
                     controller.LoadZonePointsSync(zoneName);
                     controller.LoadDoorsSync(zoneName);
+                    controller.LoadAreasSync(zoneName);
                 }
                 else
                 {

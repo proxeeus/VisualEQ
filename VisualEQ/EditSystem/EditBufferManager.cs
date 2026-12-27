@@ -63,10 +63,12 @@ namespace VisualEQ.EditSystem
                 // v14 → v15: SpawnEdit gains Original/CurrentPathGrid.
                 // v15 → v16: adds GridRewrites.
                 // v16 → v17: adds Doors.
+                // v17 → v18: adds Areas and SpawnInsert.Area.
                 var version = buffer.SchemaVersion;
                 buffer.SchemaVersion = EditBuffer.CurrentSchemaVersion;
                 if (buffer.GridRewrites == null) buffer.GridRewrites = new System.Collections.Generic.Dictionary<int, GridRewrite>();
                 if (buffer.Doors == null) buffer.Doors = new System.Collections.Generic.Dictionary<int, DoorEdit>();
+                if (buffer.Areas == null) buffer.Areas = new System.Collections.Generic.Dictionary<int, AreaEdit>();
                 if (buffer.ZonePoints == null) buffer.ZonePoints = new System.Collections.Generic.Dictionary<int, ZonePointEdit>();
                 // From v3 on the file has every field. Without this mark the restored line would get its
                 // shape, landing and keep boxes from the database, and the unsaved ones would be lost.

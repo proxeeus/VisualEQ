@@ -262,3 +262,16 @@ Everything in the `doors` table: doors, gates, lifts, levers, teleporters, traps
 - **`doors` is MyISAM**, so `EditSystem/DoorCommitter.cs` works like the grid one: check that the rows are still the ones that were loaded, write an undo file, then write, as the last step of a save. `Door.Columns` is the one list of columns for comparing, saving and undo; its types must match the table (`client_version_mask` and `dest_instance` are unsigned).
 - **One edit is the whole row, before and after** (`DoorChangeAction`, `EditBuffer.Doors`): `Original` null is a new door, `Current` null a deleted one. New doors have a negative id until they are saved.
 - **A drag keeps the height** (`Engine/PropEditor.cs`), unlike an NPC's, because the ground says nothing about where a door hangs.
+
+## 15. Areas NPCs wander in ("roamboxes", columns of `spawngroup`)
+
+`dist`, `min_x`, `max_x`, `min_y`, `max_y`, `mindelay` and `delay`. On screen it is one of the three choices under Movement in the NPC panel (`Views/SidebarAreas.cs`); there is no tab for it, because an area is about an NPC.
+
+- **What the server does** (`NPC::AI_DoMovement` in `mob_ai.cpp`): `dist` above 0 turns the area on, and then the route (`pathgrid`) is ignored. The next stop is up to `dist` away on each axis, so with `dist` at least as long as the longest side it goes anywhere at once. It goes to the ground there, turns down water unless it was spawned in it, and without a way it walks straight through walls. The box limits where it stops, not the way it takes.
+- **The waits only vary when `mindelay` is above 0 and `delay` above that.** In every other case the server waits a fixed 14 seconds. On 2026-12-27 all 720 areas in the database were such a case.
+- **An area belongs to the group**, so every spawn of the group has it, in other zones too (`WanderArea.Elsewhere`). It is kept by group id in `Controller.Areas.cs` and `EditBuffer.Areas`. A new spawn has no group yet, so its area is part of it (`SpawnInsert.Area`) until it is saved.
+- **`Engine/AreaRenderer.cs` paints the zone's own triangles once more**, over themselves, and a shader colors only what is inside the box. That is why an area sticks to the ground and dragging costs nothing. A small texture says which squares are green or red, and a second one how high the ground is that is meant, so the floor above stays bare. Over water only the edge is drawn.
+- **Green and red** come from the server's own maps (`WanderSystem/WanderMap.cs`), in the background, up to about a second for a big area. An NPC on a ledge with no way down is judged from the rest of its area, because after one walk through the air it is there. A little red at a cliff or a rock is normal; the panel only warns above 5 %.
+- **`TooFar`**: in a big area the server gives up on some long ways. In Kithicor that is about one in four.
+- **`spawngroup` is MyISAM**, so `EditSystem/AreaCommitter.cs` checks the rows, writes an undo file and then writes. `#repop` is enough to see a change in game.
+- Scene X is the database's Y. `SceneBox` and `Put` in `Controller.Areas.cs` are the only places that swap them.

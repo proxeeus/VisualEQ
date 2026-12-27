@@ -740,6 +740,24 @@ namespace VisualEQ.Database.Constants
             FROM doors
             WHERE id IN @Ids";
 
+        // "+ 0e0": a plain FLOAT column is sent rounded to six digits.
+        const string WanderColumns = @"
+                sg.id AS GroupId, sg.dist + 0e0 AS Dist, sg.min_x + 0e0 AS MinX, sg.max_x + 0e0 AS MaxX,
+                sg.min_y + 0e0 AS MinY, sg.max_y + 0e0 AS MaxY, sg.mindelay AS MinDelay, sg.delay AS Delay";
+
+        // Where the NPCs of each spawn group wander. Groups that don't are in it with a dist of 0. A few
+        // groups are used by more than one zone.
+        public const string GetWanderAreas = "SELECT" + WanderColumns + @",
+                IFNULL(e.Spawns, 0) AS Elsewhere
+            FROM spawngroup sg
+            JOIN (SELECT DISTINCT spawngroupID FROM spawn2 WHERE zone = @ZoneName) h ON h.spawngroupID = sg.id
+            LEFT JOIN (SELECT spawngroupID, COUNT(*) AS Spawns FROM spawn2
+                WHERE zone IS NULL OR zone <> @ZoneName GROUP BY spawngroupID) e ON e.spawngroupID = sg.id";
+
+        public const string GetWanderAreasById = "SELECT" + WanderColumns + @"
+            FROM spawngroup sg
+            WHERE sg.id IN @Ids";
+
         // Trilogy client's server-side zone-crossing triggers. Columns aliased so Dapper
         // maps deterministically regardless of MySQL's platform-dependent case handling.
         public const string GetTrilogyZonePoints = @"

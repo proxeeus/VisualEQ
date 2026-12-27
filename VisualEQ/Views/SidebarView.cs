@@ -177,6 +177,7 @@ namespace VisualEQ.Views
         private int _commitGridWholeInsertsSnapshot;
         private int _commitGridRewritesSnapshot;
         private int _commitDoorsSnapshot;
+        private int _commitAreasSnapshot;
         private int _commitNpcCountSnapshot;
         private int _commitNpcFactionEntryCountSnapshot;
         private int _commitLootTableEntryCountSnapshot;
@@ -535,6 +536,7 @@ namespace VisualEQ.Views
             _commitGridWholeInsertsSnapshot = buffer.GridInserts.Count;
             _commitGridRewritesSnapshot     = buffer.GridRewrites.Count;
             _commitDoorsSnapshot            = buffer.Doors.Count;
+            _commitAreasSnapshot            = buffer.Areas.Count;
             _commitNpcCountSnapshot         = buffer.Npcs.Count;
             _commitNpcFactionEntryCountSnapshot = buffer.NpcFactionEntries.Count;
             _commitLootTableEntryCountSnapshot  = buffer.LootTableEntries.Count;
@@ -633,6 +635,8 @@ namespace VisualEQ.Views
                 ImGui.Text($"  {_commitGridRewritesSnapshot} fixed route(s)");
             if (_commitDoorsSnapshot > 0)
                 ImGui.Text($"  {_commitDoorsSnapshot} new, changed or removed door(s)");
+            if (_commitAreasSnapshot > 0)
+                ImGui.Text($"  {_commitAreasSnapshot} area(s) where NPCs wander");
             if (_commitNpcCountSnapshot > 0)
                 ImGui.Text($"  {_commitNpcCountSnapshot} changed NPC(s)");
             if (_commitNpcFactionEntryCountSnapshot > 0)
@@ -651,7 +655,9 @@ namespace VisualEQ.Views
                 ImGui.Text("The old routes are kept in an undo file.");
             if (_commitDoorsSnapshot > 0)
                 ImGui.Text("How the doors were is kept in an undo file.");
-            if (_commitGridRewritesSnapshot + _commitDoorsSnapshot == 0)
+            if (_commitAreasSnapshot > 0)
+                ImGui.Text("The old areas are kept in an undo file.");
+            if (_commitGridRewritesSnapshot + _commitDoorsSnapshot + _commitAreasSnapshot == 0)
                 ImGui.Text("If something goes wrong, nothing is saved.");
             ImGui.Separator();
 
@@ -709,6 +715,11 @@ namespace VisualEQ.Views
                 {
                     ImGui.Text($"  {r.DoorsWritten} door(s) saved");
                     ImGui.TextWrapped($"  Undo file: {r.DoorUndoFile}");
+                }
+                if (r.AreasWritten > 0)
+                {
+                    ImGui.Text($"  {r.AreasWritten} area(s) saved. '#repop' the zone to see it in game.");
+                    ImGui.TextWrapped($"  Undo file: {r.AreaUndoFile}");
                 }
                 if (r.ZonePointRowsWritten > 0)
                     ImGui.Text($"  {r.ZonePointRowsWritten} trilogy_zone_points row(s) updated");
@@ -1787,7 +1798,7 @@ namespace VisualEQ.Views
                 .ToList();
 
             var labels = new string[grids.Count + 1];
-            labels[0] = "None: it stands still";
+            labels[0] = current == 0 ? "Pick one" : "None: it stands still";
             int currentIdx = 0;
             for (int i = 0; i < grids.Count; i++)
             {
@@ -2015,6 +2026,7 @@ namespace VisualEQ.Views
                 .OrderBy(g => g.GridId)
                 .ToList();
             var recentDoors = buffer.Doors.Take(maxItems).ToList();
+            var recentAreas = buffer.Areas.Take(maxItems).ToList();
             // These have no button of their own.
             var others = new (string What, int Count)[]
             {
@@ -2025,7 +2037,7 @@ namespace VisualEQ.Views
                 ("Zone lines", buffer.ZonePoints.Count + buffer.ZonePointInserts.Count + buffer.ZonePointDeletes.Count),
                 ("New routes", buffer.GridInserts.Count),
             };
-            var hidden = buffer.TotalPending - others.Sum(o => o.Count) - recentRewrites.Count - recentDoors.Count
+            var hidden = buffer.TotalPending - others.Sum(o => o.Count) - recentRewrites.Count - recentDoors.Count - recentAreas.Count
                 - recentSpawns.Count - recentSpawnDeletes.Count - recentSpawnInserts.Count - recentGrids.Count
                 - recentGridMeta.Count - recentInserts.Count - recentDeletes.Count;
 
@@ -2091,6 +2103,12 @@ namespace VisualEQ.Views
             {
                 ImGui.Text($"Doors ({buffer.Doors.Count}):");
                 foreach (var door in recentDoors) RenderPendingDoorRow(ctrl, door.Key, door.Value);
+            }
+
+            if (recentAreas.Count > 0)
+            {
+                ImGui.Text($"Where NPCs wander ({buffer.Areas.Count}):");
+                foreach (var area in recentAreas) RenderPendingAreaRow(ctrl, area.Key, area.Value);
             }
 
             if (hidden > 0) ImGui.Text($"... and {hidden} more of these.");
