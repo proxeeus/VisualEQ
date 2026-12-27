@@ -28,6 +28,8 @@ namespace VisualEQ.EditSystem
             public int DoorsWritten;              // changed, added and deleted
             public string DoorUndoFile;
             public System.Collections.Generic.Dictionary<int, int> DoorIds;     // new doors: id until now to doors.id
+            public int AreasWritten;              // spawngroups whose NPCs wander elsewhere now
+            public string AreaUndoFile;
             public int ZonePointRowsWritten;      // UPDATEs on existing rows
             public int ZonePointInsertsWritten;
             public int ZonePointDeletesWritten;
@@ -102,6 +104,10 @@ namespace VisualEQ.EditSystem
                     var doors = buffer.Doors.Values.ToList();
                     var doorUndo = doors.Count == 0 ? null
                         : await DoorCommitter.PrepareAsync(connection, zoneName, doors);
+                    // And neither that of the spawn groups.
+                    var areas = buffer.Areas.Values.ToList();
+                    var areaUndo = areas.Count == 0 ? null
+                        : await AreaCommitter.PrepareAsync(connection, zoneName, areas);
 
                     using (var tx = connection.BeginTransaction())
                     {
@@ -147,6 +153,7 @@ namespace VisualEQ.EditSystem
                                     SqlQueries.InsertSpawnGroup,
                                     new { Name = ins.SpawnGroupName },
                                     tx);
+                                if (ins.Area != null) await AreaCommitter.WriteNewAsync(connection, tx, newGroupId, ins.Area);
 
                                 foreach (var e in ins.Entries)
                                 {
@@ -708,6 +715,7 @@ namespace VisualEQ.EditSystem
                             }
 
                             // Last: a failure of anything above leaves them alone.
+                            await AreaCommitter.WriteAsync(connection, tx, areas);
                             var doorIds = await DoorCommitter.WriteAsync(connection, tx, doors);
 
                             tx.Commit();
@@ -727,6 +735,8 @@ namespace VisualEQ.EditSystem
                                 DoorsWritten             = doors.Count,
                                 DoorUndoFile             = doorUndo?.File,
                                 DoorIds                  = doorIds,
+                                AreasWritten             = areas.Count,
+                                AreaUndoFile             = areaUndo?.File,
                                 UndoFile                 = undo?.File,
                                 ZonePointRowsWritten     = zonePointRows,
                                 ZonePointInsertsWritten  = zonePointInserts,
@@ -755,7 +765,7 @@ namespace VisualEQ.EditSystem
                             catch (Exception rbEx) { Console.WriteLine($"[EditCommitter] Rollback failed: {rbEx.Message}"); }
                             // What a rollback can't bring back.
                             var error = ex.Message;
-                            foreach (var (way, what) in new[] { (undo, "cleaned grids"), (doorUndo, "doors") })
+                            foreach (var (way, what) in new[] { (undo, "cleaned grids"), (areaUndo, "areas"), (doorUndo, "doors") })
                             {
                                 if (way == null) continue;
                                 try

@@ -45,13 +45,13 @@ Click one to enlarge it.
 
 | Tab | What you can do there |
 |---|---|
-| **NPCs** | Move, turn, add, duplicate and delete them. Change who spawns at a spot and how often, their looks, combat numbers, behaviour, factions and loot, and which spell set and merchant list they use |
+| **NPCs** | Move, turn, add, duplicate and delete them. Change who spawns at a spot and how often, their looks, combat numbers, behaviour, factions and loot, and which spell set and merchant list they use. Draw the area an NPC wanders in right on the ground: green is where it walks, red is where it has no way to |
 | **Routes** | Draw new ones and drag their points. See the way the server really leads an NPC around walls. Find the routes that need fixing, and fix them one by one or all the safe ones at once |
 | **Zone lines** | Draw them as boxes or walls, set where players land, and get a warning about those that can't work |
 | **Doors** | Doors, gates, lifts, levers and teleporters, looking and moving like in the game. Move, turn, add, duplicate and delete them, change what they do, their key or lock, and where a teleporter leads |
 
 **Nothing is saved until you press Save to database.** Until then, **Undo** and **Review** take changes back. Fixing
-routes or saving doors also writes the old ones to an undo file first. Routes used by quests, events and boats are locked.
+routes or saving doors or areas also writes the old ones to an undo file first. Routes used by quests, events and boats are locked.
 
 > [!TIP]
 > A few things are written at once: copies of an NPC or its loot, and new empty loot tables, drops and faction sets.
@@ -85,7 +85,7 @@ server in Docker. There, `./eqctl visualeq` builds the Mac app and connects it t
 1. Open **Settings** and give it your EverQuest folder and, if you have one, your database.
 2. Pick a zone.
 3. Click something, turn on **Editing** at the top, and change it on the right.
-4. Press **Save to database**, then use `#repop` in game to see your NPCs and routes.
+4. Press **Save to database**, then use `#repop` in game to see your NPCs, routes and areas.
 
 For doors use `#reload static`. Zone lines take effect when the zone starts again.
 

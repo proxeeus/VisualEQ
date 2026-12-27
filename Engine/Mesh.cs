@@ -19,6 +19,8 @@ namespace VisualEQ.Engine
         readonly Buffer<float> VertexBuffer;
         public readonly List<Triangle> PhysicsMesh;
         public readonly bool IsCollidable;
+        // The box around it, in the space of its model.
+        public readonly Vector3 Min = new Vector3(float.MaxValue), Max = new Vector3(float.MinValue);
 
         public Mesh(Material material, float[] vdata, uint[] indices, bool isCollidable)
         {
@@ -27,6 +29,13 @@ namespace VisualEQ.Engine
             Vao = new Vao();
             Vao.Attach(IndexBuffer = new Buffer<uint>(indices, BufferTarget.ElementArrayBuffer));
             Vao.Attach(VertexBuffer = new Buffer<float>(vdata), (0, typeof(Vector3)), (1, typeof(Vector3)), (2, typeof(Vector2)));
+
+            for (var i = 0; i + 7 < vdata.Length; i += 8)
+            {
+                var at = new Vector3(vdata[i], vdata[i + 1], vdata[i + 2]);
+                Min = Vector3.Min(Min, at);
+                Max = Vector3.Max(Max, at);
+            }
 
             IsCollidable = isCollidable;
 
@@ -52,5 +61,9 @@ namespace VisualEQ.Engine
             Vao.Bind(() => GL.DrawElements(PrimitiveType.Triangles, IndexBuffer.Length, DrawElementsType.UnsignedInt, IntPtr.Zero));
             Material.Done();
         }
+
+        // Its triangles alone, with the program that is in use.
+        public void DrawShape() =>
+            Vao.Bind(() => GL.DrawElements(PrimitiveType.Triangles, IndexBuffer.Length, DrawElementsType.UnsignedInt, IntPtr.Zero));
     }
 }

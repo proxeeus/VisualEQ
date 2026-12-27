@@ -67,7 +67,9 @@ namespace VisualEQ.EditSystem
         //         EditCommitter guards the UPDATE with "Current != Original" so
         //         a legacy buffer never wipes an unrelated spawn's pathgrid.
         //   v16 — adds GridRewrites: all waypoints of a grid replaced at once (Grid Health).
-        public const int CurrentSchemaVersion = 17;
+        //   v17 — adds Doors.
+        //   v18 — adds Areas, and SpawnInsert.Area for the areas of new spawns.
+        public const int CurrentSchemaVersion = 18;
         public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
         public Dictionary<int, SpawnEdit> Spawns { get; set; } = new Dictionary<int, SpawnEdit>();
@@ -118,6 +120,9 @@ namespace VisualEQ.EditSystem
 
         // Changed, new and deleted doors, by doors.id. New ones have an id below 0.
         public Dictionary<int, DoorEdit> Doors { get; set; } = new Dictionary<int, DoorEdit>();
+
+        // Changed areas where NPCs wander, by spawngroup.id. That of a new spawn is in its SpawnInsert.
+        public Dictionary<int, AreaEdit> Areas { get; set; } = new Dictionary<int, AreaEdit>();
 
         // Pending changes to single waypoints, or to the type, of a grid.
         public bool HasWaypointEdits(int gridId) =>
@@ -178,7 +183,7 @@ namespace VisualEQ.EditSystem
             Npcs.Count == 0 && NpcFactionEntries.Count == 0 &&
             LootTableEntries.Count == 0 && LootDropEntries.Count == 0 &&
             LootTables.Count == 0 && NpcFactions.Count == 0 &&
-            SpawnEntries.Count == 0 && Doors.Count == 0;
+            SpawnEntries.Count == 0 && Doors.Count == 0 && Areas.Count == 0;
         public int TotalPending =>
             Spawns.Count + SpawnDeletes.Count + SpawnInserts.Count + GridEntries.Count +
             ZonePoints.Count + ZonePointInserts.Count + ZonePointDeletes.Count +
@@ -187,7 +192,7 @@ namespace VisualEQ.EditSystem
             Npcs.Count + NpcFactionEntries.Count +
             LootTableEntries.Count + LootDropEntries.Count +
             LootTables.Count + NpcFactions.Count +
-            SpawnEntries.Count + Doors.Count;
+            SpawnEntries.Count + Doors.Count + Areas.Count;
 
         // Composite key helper for npc_faction_entries: (npcFactionId, factionId).
         public static string NpcFactionEntryKey(int npcFactionId, int factionId) =>
@@ -216,6 +221,16 @@ namespace VisualEQ.EditSystem
     {
         public Database.Models.Door Original { get; set; }
         public Database.Models.Door Current { get; set; }
+    }
+
+    // The columns of a spawn group that say where its NPCs wander. No row is added or deleted.
+    public class AreaEdit
+    {
+        public Database.Models.WanderArea Original { get; set; }
+        public Database.Models.WanderArea Current { get; set; }
+
+        // Whose area it is, for the list of unsaved changes.
+        public string DisplayName { get; set; }
     }
 
     public class SpawnEdit
@@ -279,8 +294,11 @@ namespace VisualEQ.EditSystem
         public string DisplayName { get; set; }
 
         // spawngroup row — cloned from source. Name is generated unique at duplicate time
-        // (spawngroup.name has a UNIQUE constraint); everything else stays default.
+        // (spawngroup.name has a UNIQUE constraint); everything else stays default, but for the area.
         public string SpawnGroupName { get; set; }
+
+        // Where it wanders; null when it never did.
+        public Database.Models.WanderArea Area { get; set; }
 
         // spawn2 row fields — DB-space X/Y/Z (X = east/west, Y = north/south, Z = up).
         public string Zone { get; set; }

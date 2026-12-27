@@ -82,10 +82,34 @@ namespace VisualEQ.ServerMaps
         }
 
         // Whether there is walkable ground close enough to a place for the server to start from there.
-        public bool IsNear(Vector3 p)
+        public bool IsNear(Vector3 p) => PolyAt(p) != 0;
+
+        // The polygon the server takes for a place, or 0 when nothing walkable is close enough.
+        public long PolyAt(Vector3 p)
         {
             _query.FindNearestPoly(ToMesh(p), SearchBox, _filter, out var poly, out _, out _);
-            return poly != 0;
+            return poly;
+        }
+
+        // Every polygon that can be walked to from this one, itself included, however far it is.
+        public HashSet<long> ConnectedTo(long from)
+        {
+            var found = new HashSet<long> { from };
+            var open = new Stack<long>();
+            open.Push(from);
+            while (open.Count > 0)
+            {
+                if (_mesh.GetTileAndPolyByRef(open.Pop(), out var tile, out var poly).Failed()) continue;
+                for (var i = poly.firstLink; i != DtDetour.DT_NULL_LINK; i = tile.links[i].next)
+                {
+                    var next = tile.links[i].refs;
+                    if (next == 0 || found.Contains(next) || _mesh.GetTileAndPolyByRef(next, out var nextTile, out var nextPoly).Failed() ||
+                        !_filter.PassFilter(next, nextTile, nextPoly)) continue;
+                    found.Add(next);
+                    open.Push(next);
+                }
+            }
+            return found;
         }
 
         // The height of every walkable floor at a place, on all storeys.

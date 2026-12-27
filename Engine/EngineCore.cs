@@ -174,6 +174,14 @@ namespace VisualEQ.Engine
         public ZonePointEditor ZonePointEditor { get; }
 
         public PropEditor PropEditor { get; }
+
+        // Where NPCs wander: the area of the picked one and, when they are all shown, the others.
+        public AreaEditor AreaEditor { get; }
+        AreaRenderer _areas;
+        Box? _area;
+        GroundMap _areaMap;
+        IReadOnlyList<Box> _otherAreas = Array.Empty<Box>();
+        public void SetAreas(Box? area, GroundMap map, IReadOnlyList<Box> others) => (_area, _areaMap, _otherAreas) = (area, map, others);
         SpawnMarkers _propLines, _propLinesOnTop;
         IReadOnlyList<(Vector3, Vector3, System.Numerics.Vector4)> _pendingPropLines, _pendingPropLinesOnTop;
 
@@ -255,6 +263,7 @@ namespace VisualEQ.Engine
         private bool ZonePointDragging = false;
 
         private bool PropDragging = false;
+        private bool AreaDragging = false;
 
         // True while the user is drawing a new zone_point (drag-to-create). Intercepts
         // MouseMove so the preview updates in real time; released on MouseUp which
@@ -355,6 +364,7 @@ namespace VisualEQ.Engine
             WaypointEditor = new WaypointEditor(this);
             ZonePointEditor = new ZonePointEditor(this);
             PropEditor = new PropEditor(this);
+            AreaEditor = new AreaEditor(this);
 
             MouseMove += (_, e) =>
             {
@@ -367,6 +377,10 @@ namespace VisualEQ.Engine
                     {
                         var groundHit = ProjectMouseToGround(e.X, e.Y);
                         if (groundHit.HasValue) Controller?.OnCreationMouseMove(groundHit.Value);
+                    }
+                    else if (AreaDragging)
+                    {
+                        AreaEditor.UpdateDrag(e.X, e.Y);
                     }
                     else if (ZonePointDragging)
                     {
@@ -410,6 +424,12 @@ namespace VisualEQ.Engine
                             Controller.OnCreationMouseDown(groundHit.Value);
                             CreationDragging = true;
                         }
+                        return;
+                    }
+
+                    if (AreaEditor.Click(e.X, e.Y))
+                    {
+                        AreaDragging = true;
                         return;
                     }
 
@@ -502,6 +522,7 @@ namespace VisualEQ.Engine
                         // Selecting a new spawn should clear any prior waypoint sub-selection.
                         WaypointEditor?.ClearSelection();
                     }
+                    else AreaEditor.ClickGround(e.X, e.Y);
                 }
             };
 
@@ -513,6 +534,13 @@ namespace VisualEQ.Engine
                 {
                     CreationDragging = false;
                     Controller?.OnCreationMouseUp();
+                    return;
+                }
+
+                if (e.Button == MouseButton.Left && AreaDragging)
+                {
+                    AreaDragging = false;
+                    AreaEditor.StopDrag();
                     return;
                 }
 
@@ -959,6 +987,11 @@ namespace VisualEQ.Engine
                         CreationDragging = false;
                         break;
                     }
+                    if (AreaEditor.Cancel())
+                    {
+                        AreaDragging = false;
+                        break;
+                    }
                     if (ZonePointDragging)
                     {
                         ZonePointEditor?.CancelDrag();
@@ -1182,6 +1215,9 @@ namespace VisualEQ.Engine
                     Console.WriteLine($"[DIAG] GL error after forward-pass draw={GL.GetError()}");
                 GL.Finish();
             });
+
+            if (_areas == null) _areas = new AreaRenderer();
+            _areas.Draw(ProjectionView, Models, _area, _areaMap, _otherAreas);
 
             // Spawn state indicators (colored vertical lines above placeholder / dirty /
             // selected spawns). Lazily created on first render frame — GL context safe here.

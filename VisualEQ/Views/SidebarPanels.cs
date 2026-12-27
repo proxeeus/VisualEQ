@@ -615,13 +615,7 @@ namespace VisualEQ.Views
             else ImGui.Text($"Position: {at.Y:F1}, {at.X:F1}, {at.Z:F1}");
             if (editable) RenderHeadingSlider(sp);
             else ImGui.Text($"Facing: {sp.CurrentHeading:F0}");
-            if (editable) RenderSpawnPathGridPicker(sp);
-            else ImGui.Text(spawn.PathGrid == 0 ? "Stands still" : $"Walks route {spawn.PathGrid} ({Points(sp.Record.Waypoints.Count)})");
-            if (spawn.PathGrid != 0)
-            {
-                if (ImGui.Button($"Show this route###{Id}siRoute", new Vector2(150, 24))) { _routes.Open(spawn.PathGrid); return; }
-                if (ctrl.PathNote != null && ctrl.PathNoteIsBad) Look.Wrapped(ctrl.PathNote, Look.Dim);
-            }
+            RenderMovement(sp, editable);
             ImGui.Text($"Comes back after {Time(spawn.RespawnTime)}{(spawn.Variance > 0 ? $", give or take {Time(spawn.Variance)}" : "")}");
 
             if (editable)
@@ -641,6 +635,7 @@ namespace VisualEQ.Views
                 RenderVariants(sp);
                 RenderStack(sp);
             }
+            RenderAreaRows(sp, editable);
             if (npc == null) return;
             if (details == null) { ImGui.TextWrapped(note); return; }
 
