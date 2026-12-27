@@ -301,15 +301,29 @@ namespace VisualEQ
 
         static GroundMap Painted(WanderMap map)
         {
-            var colors = new byte[map.Places.Length * 4];
-            for (var i = 0; i < map.Places.Length; i++)
+            // As fine as the parts of the squares that have some.
+            var side = map.Parts.Count > 0 ? map.Side : 1;
+            var (columns, rows) = (map.Columns * side, map.Rows * side);
+            var colors = new byte[columns * rows * 4];
+            var heights = new float[columns * rows];
+            for (var i = 0; i < heights.Length; i++)
             {
-                if (map.Places[i] == WanderMap.Place.Fine) colors[i * 4] = 255;
-                if (map.Places[i] == WanderMap.Place.NoWay) colors[i * 4 + 1] = 255;
+                var (column, row) = (i % columns, i / columns);
+                var square = row / side * map.Columns + column / side;
+                var (place, height) = (map.Places[square], map.Heights[square]);
+                if (map.Parts.TryGetValue(square, out var parts))
+                {
+                    var part = parts[row % side * side + column % side];
+                    (place, height) = (part.Place, part.Height);
+                }
+                if (place == WanderMap.Place.Fine) colors[i * 4] = 255;
+                if (place == WanderMap.Place.NoWay) colors[i * 4 + 1] = 255;
+                heights[i] = height;
             }
             return new GroundMap
             {
-                Corner = new Vector2(map.Y, map.X), Square = map.Size, Columns = map.Columns, Rows = map.Rows, Colors = colors, Heights = map.Heights,
+                Corner = new Vector2(map.Y, map.X), Square = map.Size / side, Columns = columns, Rows = rows, Colors = colors,
+                Heights = heights, HeightStep = map.Size,
             };
         }
 

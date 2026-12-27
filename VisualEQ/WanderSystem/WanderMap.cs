@@ -15,6 +15,7 @@ namespace VisualEQ.WanderSystem
     {
         const int Squares = 128;            // along the longer side
         const float SmallestSquare = 3f;    // nothing in the maps is finer
+        const float SmallestPart = 8f;      // smaller than a hut
 
         public enum Place : byte { Fine, NoWay, Water, NoGround }
 
@@ -25,17 +26,27 @@ namespace VisualEQ.WanderSystem
         public readonly Place[] Places;
         public readonly float[] Heights;
 
+        // Squares with something out of reach are looked at in Side by Side parts, by row, then column.
+        public struct Part { public Place Place; public float Height; }
+        public readonly int Side;
+        public readonly Dictionary<int, Part[]> Parts = new Dictionary<int, Part[]>();
+
         public readonly bool Swims;
         // How much of the area each of them is, 0 to 1.
-        public float NoWay => Share(Place.NoWay);
+        public float NoWay => Enumerable.Range(0, Places.Length).Sum(i =>
+            Parts.TryGetValue(i, out var parts) ? parts.Count(p => p.Place == Place.NoWay) / (float)parts.Length : Places[i] == Place.NoWay ? 1 : 0) / Places.Length;
         public float Water => Share(Place.Water);
         public float NoGround => Share(Place.NoGround);
         // Out of ways between two places it can reach, those that are too long for the server.
         public readonly float TooFar;
 
+        // Where in the square its height is from, when that's not the middle.
+        readonly Dictionary<int, Vector2> _spots = new Dictionary<int, Vector2>();
+
         WanderMap(WanderArea area, Vector3 spawn, WayFinder ways)
         {
             Size = Math.Max(SmallestSquare, area.LongestSide / Squares);
+            Side = Math.Clamp((int)Math.Round(Size / SmallestPart), 1, 5);
             X = area.MinX;
             Y = area.MinY;
             Columns = Math.Max(1, (int)Math.Ceiling(area.Width / Size));
@@ -70,10 +81,65 @@ namespace VisualEQ.WanderSystem
             for (var i = 0; i < Places.Length; i++)
             {
                 if (Places[i] != Place.Fine) continue;
-                if (reached.Contains(polys[i])) fine.Add(i);
+                if (reached.Contains(polys[i]) || MostlyReached(i, spawn.Z, ways, reached)) fine.Add(i);
                 else Places[i] = Place.NoWay;
             }
+            LookAround(spawn.Z, ways, reached);
             TooFar = area.GoesAnywhere ? FarWays(fine, ways) : 0;
+        }
+
+        // The middle of a square can be the roof of a hut with open ground all around it, so before a square
+        // counts as out of reach, look at the parts of it. It does when half of them are; otherwise its height
+        // is that of the ground, not the roof's.
+        bool MostlyReached(int square, float z, WayFinder ways, HashSet<long> reached)
+        {
+            if (Side < 2) return false;
+            var (middleX, middleY) = Middle(square);
+            var parts = new Part[Side * Side];
+            int all = 0, good = 0;
+            var (height, nearest, spot) = (Heights[square], float.MaxValue, new Vector2(middleX, middleY));
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var (offX, offY) = (((i % Side + 0.5f) / Side - 0.5f) * Size, ((i / Side + 0.5f) / Side - 0.5f) * Size);
+                var at = new Vector2(middleX + offX, middleY + offY);
+                var ground = ways.GroundAt(at.X, at.Y, z);
+                parts[i] = new Part { Place = Place.NoGround, Height = ground ?? Heights[square] };
+                if (ground == null) continue;
+                var place = new Vector3(at, ground.Value);
+                parts[i].Place = ways.InLiquid(place) ? Place.Water : reached.Contains(ways.PolyAt(place)) ? Place.Fine : Place.NoWay;
+                if (parts[i].Place == Place.Water) continue;
+                all++;
+                if (parts[i].Place != Place.Fine) continue;
+                good++;
+                var distance = offX * offX + offY * offY;
+                if (distance >= nearest) continue;
+                (height, nearest, spot) = (ground.Value, distance, at);
+            }
+            Parts[square] = parts;
+            if (good * 2 <= all) return false;
+            Heights[square] = height;
+            _spots[square] = spot;
+            return true;
+        }
+
+        // What is out of reach often goes on into squares whose middle is fine, such as the rest of a roof.
+        void LookAround(float z, WayFinder ways, HashSet<long> reached)
+        {
+            var open = new Queue<int>(Parts.Keys);
+            var seen = new HashSet<int>(Parts.Keys);
+            while (open.Count > 0)
+            {
+                var square = open.Dequeue();
+                var (column, row) = (square % Columns, square / Columns);
+                foreach (var (x, y) in new[] { (column - 1, row), (column + 1, row), (column, row - 1), (column, row + 1) })
+                {
+                    var next = y * Columns + x;
+                    if (x < 0 || y < 0 || x >= Columns || y >= Rows || Places[next] != Place.Fine || !seen.Add(next)) continue;
+                    MostlyReached(next, z, ways, reached);
+                    if (Parts[next].Any(p => p.Place == Place.NoWay)) open.Enqueue(next);
+                    else Parts.Remove(next);
+                }
+            }
         }
 
         // The server gives up on a way after so many polygons, so in a big area some are too far. Tries a few.
@@ -85,7 +151,7 @@ namespace VisualEQ.WanderSystem
             Vector3 Any()
             {
                 var i = fine[random.Next(fine.Count)];
-                var (x, y) = Middle(i);
+                var (x, y) = _spots.TryGetValue(i, out var spot) ? (spot.X, spot.Y) : Middle(i);
                 return new Vector3(x, y, Heights[i]);
             }
             return Enumerable.Range(0, Tries).Count(_ => ways.Check(Any(), Any()) != ServerMaps.NoWay.Fine) / (float)Tries;
