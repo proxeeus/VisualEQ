@@ -14,6 +14,7 @@ namespace VisualEQ.Engine
         public int Columns, Rows;
         public byte[] Colors;       // 4 for each square: whether it's green, whether it's red, and 2 not used
         public float[] Heights;     // of the ground that is meant, where a place has several storeys
+        public float HeightStep;    // how far apart the heights were taken, which can be more than a square
     }
 
     public struct Box
@@ -60,6 +61,7 @@ uniform vec4 uOthers[" + MaxOthers + @"];
 uniform int uOtherCount;
 uniform int uHasMap;
 uniform vec3 uMapAt;                // corner, size of a square
+uniform float uHeightStep;
 uniform sampler2D uColors, uHeights;
 
 const vec4 Plain = vec4(0.35, 0.62, 1.0, 0.30);
@@ -100,7 +102,7 @@ void main() {
                     ivec2 square = clamp(base + ivec2(i & 1, i >> 1), ivec2(0), ivec2(count) - 1);
                     off = min(off, abs(texelFetch(uHeights, square, 0).x - vPosition.z));
                 }
-                meant = off < 8.0 + 1.2 * uMapAt.z;
+                meant = off < 8.0 + 1.2 * uHeightStep;
                 vec2 what = texture(uColors, at / count).xy;
                 result = what.y > 0.5 ? Red : what.x > 0.5 ? Green : vec4(0);
             }
@@ -147,6 +149,7 @@ void main() {
             GL.Uniform4(_program.GetUniform("uOthers"), Math.Max(1, count), corners);
             _program.SetUniform("uHasMap", map == null ? 0 : 1);
             _program.SetUniform("uMapAt", map == null ? Vector3.One : new Vector3(map.Corner, map.Square));
+            _program.SetUniform("uHeightStep", map?.HeightStep ?? 1f);
             _program.SetTexture("uColors", 0, _colors);
             _program.SetTexture("uHeights", 1, _heights);
 
